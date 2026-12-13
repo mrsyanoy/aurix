@@ -2357,6 +2357,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
   useEffect(() => {
     if (!publishedSnapshot) return;
     setSnapshot(publishedSnapshot);
+    if (asset !== 'XAUUSD') return;
     let cancelled = false;
     // A local quote may update the price display only. Closed candles, setup,
     // entry, trade levels and the published ledger all come from the Worker.
@@ -2370,7 +2371,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
     void tick();
     const timer = setInterval(tick, 3000);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [publishedSnapshot]);
+  }, [publishedSnapshot, asset]);
 
   useEffect(() => {
     if (live || !isAutoLive) return;
