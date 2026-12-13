@@ -23,11 +23,19 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
       - name: Install dependencies
-        run: npm install
+        run: npm ci
+      - name: Verify signal engine and Worker
+        run: npm run typecheck && npm test && npm run build:worker
       - name: Build
+        env:
+          VITE_APP_VERSION: ${{ github.sha }}
         run: npm run build
+      - name: Confirm central feed is ready before switching Pages
+        run: |
+          curl -fsS --max-time 15 --retry 2 https://flat-art-7e0c.mohamadsyafiqrozi1103.workers.dev/health |
+            jq -e '.ok and .signalsReady and .adminConfigured and .kvBound'
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:

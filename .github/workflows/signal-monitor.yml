@@ -29,6 +29,6 @@ jobs:
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           VAPID_SUBJECT: ${{ secrets.VAPID_SUBJECT || 'mailto:alerts@xauconfluencedesk.local' }}
           WEB_PUSH_SUBSCRIPTION: ${{ secrets.WEB_PUSH_SUBSCRIPTION }}
-          CONFLUENCE_THRESHOLD: '60'
+          AURIX_MONITOR_KEY: ${{ secrets.AURIX_MONITOR_KEY }}
           FORCE_TEST: ${{ github.event.inputs.force_test || 'false' }}
         run: node scripts/check-signals.mjs
