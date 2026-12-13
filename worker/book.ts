@@ -1,0 +1,115 @@
+import { evaluateClosed, settle, type LiveSignal } from './strategy.ts';
+import { bars, marketSnapshot, minute } from './market.ts';
+import { TF_DURATION_MS, type AIEngineResult, type SignalRecord } from '../src/engine.ts';
+
+import type { SignalFeed } from '../src/feedTypes.ts';
+
+type Closure = { state: 'ambiguous' | 'closed'; record: SignalRecord | LiveSignal };
+type Change = { feed: SignalFeed, closure?: Closure, opened?: LiveSignal };
+const m15 = TF_DURATION_MS.M15;
+const liveMarket = {bars, marketSnapshot};
+const waiting = (ai: AIEngineResult): AIEngineResult => ({
+  ...ai, status: 'WAIT', biasSummary: 'Menunggu pengesahan baharu selepas penutupan M15.'
+});
+
+// Cron is the only writer. A missed run may settle an already issued signal,
+// but cannot manufacture trades or wins for an earlier, unpublished setup.
+export async function advance(prev: SignalFeed | null, now: number,
+  market = liveMarket): Promise<Change | null> {
+  const end = now - now % minute;
+  if (prev && end <= prev.updatedAtMs) return null;
+  const boundary = end - end % m15;
+  let active = prev?.active ?? null;
+  let ai = prev?.ai;
+  let checked = prev?.checkedMs ?? end;
+  let historyVersion = prev?.historyVersion ?? 0;
+  let ambiguous = prev?.ambiguous ?? 0;
+  let closure: Closure | undefined;
+  let opened: LiveSignal | undefined;
+  if (active && checked < end) {
+    const count = Math.min(1000, (end - checked) / minute);
+    const until = checked + count * minute;
+    const result = settle(active, await market.bars('1m', minute, until, count));
+    checked = until;
+    if (result) {
+      if (result === 'ambiguous') {
+        closure = {state: 'ambiguous', record: active};
+        ambiguous++;
+      } else {
+        closure = {state: 'closed', record: result};
+        historyVersion++;
+      }
+      active = null;
+      ai = waiting(ai!);
+    } else if (checked < end) {
+      // Mark a delayed book stale until all missing minutes have been processed.
+      return {feed: {...prev!, checkedMs: checked}};
+    }
+  }
+
+  let snapshot = prev?.snapshot;
+  const newBoundary = !prev || boundary > prev.evaluatedMs;
+  if (!snapshot || newBoundary || end - snapshot.updatedAtMs >= TF_DURATION_MS.M5) {
+    const close = end - end % TF_DURATION_MS.M5;
+    snapshot = await market.marketSnapshot(close, active?.basisOffsetUsd ??
+      (newBoundary ? undefined : prev?.snapshot.basisOffsetUsd));
+  }
+
+  if (!active && newBoundary) {
+    const decision = evaluateClosed(snapshot, boundary);
+    ai = decision.ai;
+    // Publish only on a fresh boundary. No retroactive trades on startup.
+    const publishedAtMs = market === liveMarket ? Date.now() : now;
+    if (decision.active && publishedAtMs - boundary < minute && !closure) {
+      active = opened = {...decision.active, publishedAtMs};
+      checked = boundary;
+    } else if (decision.active) {
+      ai = waiting(ai);
+    }
+  }
+  if (!ai) throw new Error('No closed M15 decision');
+  return {feed: {updatedAtMs: end, evaluatedMs: boundary, checkedMs: checked,
+    active, ai, snapshot, historyVersion, ambiguous}, closure, opened};
+}
+
+// D1 batches are atomic. Guard all writes by the same previous revision so
+// two concurrent cron runs cannot overwrite one another or double-count a win.
+export async function tick(db: D1Database, now: number, market?: Parameters<typeof advance>[2]) {
+  const row = await db.prepare('SELECT revision,payload FROM signal_state WHERE id=1')
+    .first<{revision: number, payload: string | null}>();
+  if (!row) throw new Error('Apply worker/schema.sql first');
+  const change = await advance(row.payload ? JSON.parse(row.payload) : null, now, market);
+  if (!change) return;
+  const guard = ' AND (SELECT revision FROM signal_state WHERE id=1)=?';
+  const batch = [];
+  if (change.closure) {
+    const {state, record} = change.closure;
+    batch.push(db.prepare("UPDATE signal_log SET state=?, record=? WHERE id=? AND state='open'" + guard)
+      .bind(state, JSON.stringify(record), record.id, row.revision));
+  }
+  if (change.opened) {
+    const s = change.opened;
+    batch.push(db.prepare("INSERT INTO signal_log (id,issued_ms,state,record) SELECT ?,?,'open',? WHERE 1" + guard)
+      .bind(s.id, s.timestampMs, JSON.stringify(s), row.revision));
+  }
+  batch.push(db.prepare('UPDATE signal_state SET revision=revision+1, payload=? WHERE id=1 AND revision=?')
+    .bind(JSON.stringify(change.feed), row.revision));
+  await db.batch(batch);
+}
+
+export async function readFeed(db: D1Database, knownVersion: unknown, knownSnapshot: unknown) {
+  // One D1 batch keeps the published state and history at the same revision.
+  const version = Number.isSafeInteger(knownVersion) ? Number(knownVersion) : -1;
+  const [state, records] = await db.batch<{payload: string}>([
+    db.prepare('SELECT payload FROM signal_state WHERE id=1'),
+    db.prepare(`SELECT record AS payload FROM signal_log WHERE state='closed'
+      AND (SELECT json_extract(payload,'$.historyVersion') FROM signal_state WHERE id=1) <> ?
+      ORDER BY issued_ms DESC`).bind(version),
+  ]);
+  const payload = state.results[0]?.payload;
+  if (!payload) return null;
+  const feed: SignalFeed = JSON.parse(payload);
+  const history = feed.historyVersion === version ? undefined : records.results.map(r => JSON.parse(r.payload));
+  if (history && history.length !== feed.historyVersion) throw new Error('History is incomplete');
+  return {feed: {...feed, snapshot: knownSnapshot === feed.snapshot.updatedAtMs ? undefined : feed.snapshot}, history};
+}
