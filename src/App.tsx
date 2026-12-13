@@ -1,3 +1,5 @@
+import { SessionControls } from './AccessGate';
+import { useLiveBook } from './liveFeed';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   Activity,
@@ -52,21 +54,50 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import type {
+  ChartTimeframe,
+  TrendTimeframe,
+  SignalDirection,
+  SignalOutcome,
+  HistoryPeriodFilter,
+  Candle,
+  PriceZone,
+  StructureEvent,
+  BreakoutMarker,
+  ChartEntryMarker,
+  KillzoneWindow,
+  SignalRecord,
+  EngineConfig,
+  FeedSnapshot,
+  IPriceFeedProvider,
+} from './engine';
+import {
+  DEFAULT_CONFIG,
+  KILLZONE_DEFINITIONS,
+  MYT_OFFSET_MS,
+  toMytDate,
+  roundPrice,
+  getSignalGrade,
+  formatZoneBadgeLabel,
+  TF_DURATION_MS,
+  aggregateCandles,
+  calculateEMA,
+  computeMTFTrends,
+  detectH1Zones,
+  detectMarketStructure,
+  detectBreakoutMarkers,
+  getKillzoneStatus,
+  evaluateM15Confluence,
+  computeTradeLevels,
+  filterSignalsByPeriod,
+  computePerformanceStats,
+} from './engine';
+export * from './engine';
 
 // ============================================================================
-// MODULE 1: TYPES & CONFIGURATION (src/types/trading.ts)
+// UI TYPES & CONFIGURATION
 // ============================================================================
 
-export type ChartTimeframe = 'M5' | 'M15' | 'M30' | 'H1';
-export type TrendTimeframe = 'M5' | 'M15' | 'M30' | 'H1' | 'H4';
-export type TrendStatus = 'BULL' | 'BEAR' | 'RANGE';
-export type SignalStatus = 'WAIT' | 'BUY' | 'SELL';
-export type SignalDirection = 'BUY' | 'SELL';
-export type ZoneType = 'SnR Support' | 'SnR Resistance' | 'RBS' | 'SBR';
-export type StructureType = 'BOS' | 'CHoCH';
-export type BreakoutType = 'SBO' | 'RBO';
-export type SignalOutcome = 'TP1 Hit' | 'TP2 Hit' | 'TP3 Hit' | 'Breakeven' | 'Stop Loss';
-export type HistoryPeriodFilter = 'Hari' | 'Minggu' | 'Bulan' | 'Semua';
 export type UiLang = 'bm' | 'en';
 export type TopTabId = 'dashboard' | 'rekod';
 export type MainTab =
@@ -103,6 +134,7 @@ export interface PersonalPnlEntry {
   pips: number;
   trades: number;
   note: string;
+  importedIds?: string[];
 }
 export type RiskTierId = 'low' | 'medium' | 'high';
 
@@ -280,11 +312,11 @@ const UI_COPY: Record<
     scoreLabel: 'Skor Konfluens',
     thresholdLabel: 'Ambang',
     nearestZoneLabel: 'Zon Terdekat',
-    winRateSub: 'Berdasarkan rekod aktif',
+    winRateSub: 'Isyarat ditutup',
     totalSignalsSub: 'Jumlah isyarat direkod',
     netPipsSub: 'Terkumpul keseluruhan',
     riskTargetTitle: 'RISK / TARGET',
-    riskTargetSub: 'SL / TP3 dalam pip',
+    riskTargetSub: 'SL / TP1 dalam pip',
     mtfBarTitle: 'Bar Trend MTF',
     mtfBarHint: '(Klik timeframe untuk sebab teknikal & skor)',
     closeDetail: 'Tutup',
@@ -294,7 +326,7 @@ const UI_COPY: Record<
     widthLabel: 'Lebar',
     touchesWord: 'sentuhan',
     inZone: 'Dalam zon',
-    pipsAway: 'pips away',
+    pipsAway: 'pip lagi',
     aiEngineTitle: 'AI Engine',
     confluenceScore: 'Skor Konfluens',
     thresholdWord: 'Ambang',
@@ -303,7 +335,7 @@ const UI_COPY: Record<
     previewWord: 'Pratonton',
     activeWord: 'Aktif',
     entryRef: 'Rujukan Entry',
-    riskTargetFooter: 'Risiko/Sasaran: 60 / 100 pip',
+    riskTargetFooter: 'SL / TP1 · 60 / 30 pip',
     killzoneTitle: 'Killzone MYT',
     activeSuffix: 'Aktif',
     perfHistoryTitle: 'Prestasi & Sejarah Isyarat',
@@ -346,11 +378,11 @@ const UI_COPY: Record<
     scoreLabel: 'Confluence Score',
     thresholdLabel: 'Threshold',
     nearestZoneLabel: 'Nearest Zone',
-    winRateSub: 'Computed from app records',
+    winRateSub: 'Closed signals',
     totalSignalsSub: 'Total recorded signals',
     netPipsSub: 'Accumulated total',
     riskTargetTitle: 'RISK / TARGET',
-    riskTargetSub: 'SL / TP3 in pips',
+    riskTargetSub: 'SL / TP1 in pips',
     mtfBarTitle: 'MTF Trend Bar',
     mtfBarHint: '(Click any timeframe for technical reasons & score)',
     closeDetail: 'Hide',
@@ -369,7 +401,7 @@ const UI_COPY: Record<
     previewWord: 'Preview',
     activeWord: 'Active',
     entryRef: 'Reference Entry',
-    riskTargetFooter: 'Risk/Target: 60 / 100 pips',
+    riskTargetFooter: 'SL / TP1 · 60 / 30 pips',
     killzoneTitle: 'MYT Killzones',
     activeSuffix: 'Active',
     perfHistoryTitle: 'Performance & Signal History',
@@ -391,204 +423,6 @@ const UI_COPY: Record<
 };
 export type FeedMode = 'live_binance' | 'demo';
 export type ChartViewMode = 'confluence' | 'tradingview';
-
-export interface Candle {
-  time: number; // Unix timestamp in ms
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-}
-
-export interface PriceZone {
-  id: string;
-  type: ZoneType;
-  side: SignalDirection; // BUY = Blue, SELL = Red
-  priceLow: number;
-  priceHigh: number;
-  midpoint: number;
-  touches: number;
-  originTime: number;
-  source: 'H1 Swing' | 'H1 Base S/D';
-  active: boolean;
-}
-
-export interface StructureEvent {
-  id: string;
-  type: StructureType;
-  direction: SignalDirection;
-  price: number;
-  breakTime: number;
-  originTime: number;
-  candleIndex: number;
-}
-
-export interface BreakoutMarker {
-  id: string;
-  type: BreakoutType; // SBO = Support Breakout (orange down), RBO = Resistance Breakout (green up)
-  time: number;
-  price: number;
-  candleIndex: number;
-}
-
-export interface ChartEntryMarker {
-  id: string;
-  time: number;
-  price: number;
-  direction: SignalDirection;
-  label: string;
-  score: number;
-}
-
-export interface MTFStatus {
-  timeframe: TrendTimeframe;
-  status: TrendStatus;
-  tfScore: number; // Signed score (-10 to +10)
-  structureLabel: 'HH/HL' | 'LH/LL' | 'RANGE';
-  ema20: number;
-  ema50: number;
-  atr14: number;
-  rsi14: number;
-  adx14: number;
-  nearestS: number;
-  nearestR: number;
-  slope: number;
-  reasons: string[];
-}
-
-export interface ConfluenceFactor {
-  label: string;
-  passed: boolean;
-  points: number;
-  maxPoints: number;
-  detail: string;
-}
-
-export interface AIEngineResult {
-  status: SignalStatus;
-  candidateDirection: SignalDirection | null;
-  confluenceScore: number; // 0 - 100
-  threshold: number;
-  biasSummary: string;
-  alignmentBadge: 'SELARI' | 'CAMPURAN';
-  alignmentHeadline: string;
-  nearestZone: PriceZone | null;
-  nearestBuyZone: PriceZone | null;
-  nearestSellZone: PriceZone | null;
-  distanceToNearestZonePips: number;
-  distanceToBuyZonePips: number;
-  distanceToSellZonePips: number;
-  checks: {
-    zoneRetest: boolean;
-    directionalStructureBreak: boolean;
-    mtfBiasAligned: boolean;
-  };
-  factors: ConfluenceFactor[];
-  m15CloseTime: number;
-  m15ClosePrice: number;
-}
-
-export interface TradeLevels {
-  direction: SignalDirection;
-  isPreview: boolean;
-  entryPrice: number;
-  slPrice: number;
-  slPips: number;
-  tp1Price: number;
-  tp1Pips: number;
-  tp2Price: number;
-  tp2Pips: number;
-  tp3Price: number;
-  tp3Pips: number;
-  usdPerPip: number;
-}
-
-export interface KillzoneWindow {
-  id: 'asia' | 'london' | 'newyork';
-  shortTag: 'ASIA' | 'LDN' | 'US';
-  name: string;
-  startHour: number; // MYT 24h
-  endHour: number; // MYT 24h (24 = 00:00)
-  label: string;
-  isActive: boolean;
-}
-
-export interface SignalRecord {
-  id: string;
-  direction: SignalDirection;
-  timestampMs: number;
-  entryPrice: number;
-  zoneLabel: ZoneType;
-  structureLabel: StructureType;
-  confluenceScore: number;
-  outcome: SignalOutcome;
-  pips: number;
-  session: 'Asia' | 'London' | 'New York' | 'Off-Session';
-}
-
-export interface PerformanceMetrics {
-  winRate: number;
-  totalSignals: number;
-  netPips: number;
-  tpHitCount: number;
-  breakevenCount: number;
-  stopLossCount: number;
-  tpHitPct: number;
-  breakevenPct: number;
-  stopLossPct: number;
-}
-
-export interface EngineConfig {
-  zoneWidthPips: number; // Default 30
-  usdPerPip: number; // Default 0.10
-  confluenceThreshold: number; // Default 60
-  brokerOffsetUsd: number;
-  slPips: number; // Fixed 60
-  tp1Pips: number; // Fixed 30
-  tp2Pips: number; // Fixed 60
-  tp3Pips: number; // Fixed 100
-}
-
-export interface FeedSnapshot {
-  symbol: string;
-  isDemo: boolean;
-  providerName: string;
-  lastPrice: number;
-  bid: number;
-  ask: number;
-  dailyOpen: number;
-  updatedAtMs: number;
-  basisOffsetUsd: number;
-  candlesByTf: Record<TrendTimeframe, Candle[]>;
-}
-
-export interface IPriceFeedProvider {
-  readonly id: string;
-  readonly name: string;
-  readonly isDemo: boolean;
-  getSnapshot(): FeedSnapshot;
-  stepTick(): FeedSnapshot;
-  stepM15CandleClose(): FeedSnapshot;
-  reset(): FeedSnapshot;
-}
-
-const DEFAULT_CONFIG: EngineConfig = {
-  zoneWidthPips: 30,
-  usdPerPip: 0.1,
-  confluenceThreshold: 60,
-  brokerOffsetUsd: 0,
-  slPips: 60,
-  tp1Pips: 30,
-  tp2Pips: 60,
-  tp3Pips: 100,
-};
-
-const KILLZONE_DEFINITIONS = [
-  { id: 'asia' as const, shortTag: 'ASIA' as const, name: 'Asia', startHour: 8, endHour: 11, label: '08:00–11:00 MYT' },
-  { id: 'london' as const, shortTag: 'LDN' as const, name: 'London', startHour: 15, endHour: 18, label: '15:00–18:00 MYT' },
-  { id: 'newyork' as const, shortTag: 'US' as const, name: 'New York', startHour: 21, endHour: 24, label: '21:00–00:00 MYT' },
-];
 
 // ============================================================================
 // UTILITY: SAFE STORAGE, PASSWORD HASH, MYT FORMATTING & PRNG
@@ -628,12 +462,7 @@ function hashPassword(str: string): string {
   return `cd_${(h >>> 0).toString(16)}_${str.length}`;
 }
 
-const MYT_OFFSET_MS = 8 * 60 * 60 * 1000;
 const MALAY_MONTHS = ['Jan', 'Feb', 'Mac', 'Apr', 'Mei', 'Jun', 'Jul', 'Ogo', 'Sep', 'Okt', 'Nov', 'Dis'];
-
-function toMytDate(utcMs: number): Date {
-  return new Date(utcMs + MYT_OFFSET_MS);
-}
 
 function formatMytFull(utcMs: number): string {
   const d = toMytDate(utcMs);
@@ -677,148 +506,11 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-function roundPrice(val: number): number {
-  return Math.round(val * 100) / 100;
-}
-
-function getSignalGrade(score: number): 'A+' | 'A' | 'B' {
-  if (score >= 80) return 'A+';
-  if (score >= 70) return 'A';
-  return 'B';
-}
-
-function formatZoneBadgeLabel(z: PriceZone): string {
-  if (z.type === 'SBR') return `SBR · S→R`;
-  if (z.type === 'RBS') return `RBS · R→S`;
-  return `${z.type} ×${z.touches}`;
-}
-
 // ============================================================================
 // MODULE 2: PRICE FEED ADAPTERS (src/feed/binanceFeed.ts & demoPriceFeed.ts)
 // ============================================================================
 
-const TF_DURATION_MS: Record<TrendTimeframe, number> = {
-  M5: 5 * 60 * 1000,
-  M15: 15 * 60 * 1000,
-  M30: 30 * 60 * 1000,
-  H1: 60 * 60 * 1000,
-  H4: 240 * 60 * 1000,
-};
-
-const BINANCE_INTERVAL_MAP: Record<TrendTimeframe, string> = {
-  M5: '5m',
-  M15: '15m',
-  M30: '30m',
-  H1: '1h',
-  H4: '4h',
-};
-
 const ANCHOR_UTC_MS = Date.UTC(2026, 11, 10, 15, 0, 0);
-
-function aggregateCandles(m5Candles: Candle[], targetTf: TrendTimeframe): Candle[] {
-  const stepMs = TF_DURATION_MS[targetTf];
-  const buckets = new Map<number, Candle>();
-
-  for (const c of m5Candles) {
-    const bucketTime = Math.floor(c.time / stepMs) * stepMs;
-    const existing = buckets.get(bucketTime);
-    if (!existing) {
-      buckets.set(bucketTime, {
-        time: bucketTime,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-        volume: c.volume,
-      });
-    } else {
-      existing.high = Math.max(existing.high, c.high);
-      existing.low = Math.min(existing.low, c.low);
-      existing.close = c.close;
-      existing.volume += c.volume;
-    }
-  }
-
-  return Array.from(buckets.values()).sort((a, b) => a.time - b.time);
-}
-
-async function fetchLiveBinanceSnapshot(brokerOffsetUsd: number): Promise<FeedSnapshot> {
-  let goldSpotRef: number | null = null;
-  try {
-    const spotResp = await fetch('https://api.gold-api.com/price/XAU', { cache: 'no-store' });
-    if (spotResp.ok) {
-      const spotJson = await spotResp.json();
-      const p = Number(spotJson && spotJson.price);
-      if (Number.isFinite(p) && p > 0) goldSpotRef = p;
-    }
-  } catch {
-    // Fallback to raw PAXGUSDT if Gold-API fails
-  }
-
-  const timeframes: TrendTimeframe[] = ['M5', 'M15', 'M30', 'H1', 'H4'];
-  const rawResults = await Promise.all(
-    timeframes.map(async (tf) => {
-      const interval = BINANCE_INTERVAL_MAP[tf];
-      const limit = tf === 'H4' ? 80 : 140;
-      const url = `https://data-api.binance.vision/api/v3/klines?symbol=PAXGUSDT&interval=${encodeURIComponent(
-        interval
-      )}&limit=${limit}`;
-      const resp = await fetch(url, { cache: 'no-store' });
-      if (!resp.ok) throw new Error(`Binance ${interval} HTTP ${resp.status}`);
-      const rows = await resp.json();
-      if (!Array.isArray(rows) || rows.length === 0) {
-        throw new Error(`Binance ${interval} data kosong`);
-      }
-      return { tf, rows };
-    })
-  );
-
-  const m5Rows = rawResults.find((r) => r.tf === 'M5')!.rows;
-  const latestRawClose = Number(m5Rows[m5Rows.length - 1][4]);
-  const basisOffsetUsd =
-    goldSpotRef !== null && Number.isFinite(latestRawClose) && latestRawClose > 0
-      ? roundPrice(goldSpotRef - latestRawClose + brokerOffsetUsd)
-      : roundPrice(brokerOffsetUsd);
-
-  const candlesByTf = {} as Record<TrendTimeframe, Candle[]>;
-  for (const { tf, rows } of rawResults) {
-    candlesByTf[tf] = rows
-      .map((k: unknown[]) => ({
-        time: Number(k[0]),
-        open: roundPrice(Number(k[1]) + basisOffsetUsd),
-        high: roundPrice(Number(k[2]) + basisOffsetUsd),
-        low: roundPrice(Number(k[3]) + basisOffsetUsd),
-        close: roundPrice(Number(k[4]) + basisOffsetUsd),
-        volume: Math.round(Number(k[5]) || 0),
-      }))
-      .filter((c: Candle) => Number.isFinite(c.close));
-  }
-
-  const m5 = candlesByTf.M5;
-  const last = m5[m5.length - 1];
-  const nowMs = Date.now();
-  const lastMyt = toMytDate(nowMs);
-  const mytDayStartUtc =
-    Date.UTC(lastMyt.getUTCFullYear(), lastMyt.getUTCMonth(), lastMyt.getUTCDate(), 0, 0, 0) -
-    MYT_OFFSET_MS;
-  const dayBar = candlesByTf.H1.find((c) => c.time >= mytDayStartUtc) || candlesByTf.H1[0] || m5[0];
-
-  return {
-    symbol: 'XAU/USD',
-    isDemo: false,
-    providerName:
-      goldSpotRef !== null
-        ? 'Binance PAXGUSDT · Kalibrasi Gold-API'
-        : 'Binance PAXGUSDT Live',
-    lastPrice: last.close,
-    bid: roundPrice(last.close - 0.15),
-    ask: roundPrice(last.close + 0.15),
-    dailyOpen: dayBar.open,
-    updatedAtMs: nowMs,
-    basisOffsetUsd,
-    candlesByTf,
-  };
-}
 
 async function fetchLiveBinanceTick(basisOffsetUsd: number): Promise<number | null> {
   try {
@@ -1205,904 +897,6 @@ function createInitialDemoSignals(anchorUtcMs = Date.now()): SignalRecord[] {
       session: 'New York',
     },
   ];
-}
-
-// ============================================================================
-// MODULE 3: CONFLUENCE SIGNAL ENGINE (src/engine/signalEngine.ts)
-// ============================================================================
-
-export function calculateEMA(candles: Candle[], period = 20): number[] {
-  if (candles.length === 0) return [];
-  const k = 2 / (period + 1);
-  const ema: number[] = [candles[0].close];
-  for (let i = 1; i < candles.length; i++) {
-    ema.push(candles[i].close * k + ema[i - 1] * (1 - k));
-  }
-  return ema;
-}
-
-export function calculateRSI(candles: Candle[], period = 14): number {
-  if (candles.length <= period) return 50;
-  let gains = 0;
-  let losses = 0;
-  for (let i = 1; i <= period; i++) {
-    const diff = candles[i].close - candles[i - 1].close;
-    if (diff >= 0) gains += diff;
-    else losses -= diff;
-  }
-  let avgGain = gains / period;
-  let avgLoss = losses / period;
-  for (let i = period + 1; i < candles.length; i++) {
-    const diff = candles[i].close - candles[i - 1].close;
-    const g = diff > 0 ? diff : 0;
-    const l = diff < 0 ? -diff : 0;
-    avgGain = (avgGain * (period - 1) + g) / period;
-    avgLoss = (avgLoss * (period - 1) + l) / period;
-  }
-  if (avgLoss === 0) return 100;
-  const rs = avgGain / avgLoss;
-  return Math.round((100 - 100 / (1 + rs)) * 10) / 10;
-}
-
-export function calculateATR(candles: Candle[], period = 14): number {
-  if (candles.length <= period) return 0;
-  const trs: number[] = [];
-  for (let i = 1; i < candles.length; i++) {
-    const c = candles[i];
-    const prevClose = candles[i - 1].close;
-    trs.push(Math.max(c.high - c.low, Math.abs(c.high - prevClose), Math.abs(c.low - prevClose)));
-  }
-  let atr = 0;
-  for (let i = 0; i < period; i++) atr += trs[i];
-  atr /= period;
-  for (let i = period; i < trs.length; i++) {
-    atr = (atr * (period - 1) + trs[i]) / period;
-  }
-  return roundPrice(atr);
-}
-
-export function calculateMACD(candles: Candle[]): {
-  hist: number;
-  prevHist: number;
-  macd: number;
-} {
-  if (candles.length < 30) return { hist: 0, prevHist: 0, macd: 0 };
-  const ema12 = calculateEMA(candles, 12);
-  const ema26 = calculateEMA(candles, 26);
-  const macdLine = ema12.map((v, i) => v - ema26[i]);
-  const k = 2 / (9 + 1);
-  const sigLine: number[] = [macdLine[0]];
-  for (let i = 1; i < macdLine.length; i++) {
-    sigLine.push(macdLine[i] * k + sigLine[i - 1] * (1 - k));
-  }
-  const n = macdLine.length - 1;
-  return {
-    macd: macdLine[n],
-    hist: macdLine[n] - sigLine[n],
-    prevHist: macdLine[n - 1] - sigLine[n - 1],
-  };
-}
-
-export function calculateADX(candles: Candle[], period = 14): number {
-  if (candles.length < period * 2 + 2) return 18;
-  const trs: number[] = [];
-  const plusDMs: number[] = [];
-  const minusDMs: number[] = [];
-  for (let i = 1; i < candles.length; i++) {
-    const cur = candles[i];
-    const prev = candles[i - 1];
-    const up = cur.high - prev.high;
-    const down = prev.low - cur.low;
-    plusDMs.push(up > down && up > 0 ? up : 0);
-    minusDMs.push(down > up && down > 0 ? down : 0);
-    trs.push(Math.max(cur.high - cur.low, Math.abs(cur.high - prev.close), Math.abs(cur.low - prev.close)));
-  }
-  let smTR = 0;
-  let smPlus = 0;
-  let smMinus = 0;
-  for (let i = 0; i < period; i++) {
-    smTR += trs[i];
-    smPlus += plusDMs[i];
-    smMinus += minusDMs[i];
-  }
-  const dxs: number[] = [];
-  for (let i = period; i < trs.length; i++) {
-    smTR = smTR - smTR / period + trs[i];
-    smPlus = smPlus - smPlus / period + plusDMs[i];
-    smMinus = smMinus - smMinus / period + minusDMs[i];
-    const pdi = smTR > 0 ? (100 * smPlus) / smTR : 0;
-    const mdi = smTR > 0 ? (100 * smMinus) / smTR : 0;
-    const sum = pdi + mdi;
-    dxs.push(sum > 0 ? (100 * Math.abs(pdi - mdi)) / sum : 0);
-  }
-  if (dxs.length < period) return 20;
-  let adx = 0;
-  for (let i = 0; i < period; i++) adx += dxs[i];
-  adx /= period;
-  for (let i = period; i < dxs.length; i++) {
-    adx = (adx * (period - 1) + dxs[i]) / period;
-  }
-  return Math.round(adx * 10) / 10;
-}
-
-/**
- * Full per-timeframe technical analysis (signed score, HH/HL vs LH/LL,
- * EMA20/EMA50, ATR, RSI, MACD, ADX, local S/R, and Malay bullet reasons).
- */
-export function computeTrendForCandles(candles: Candle[], timeframe: TrendTimeframe): MTFStatus {
-  if (candles.length < 15) {
-    const p = candles[candles.length - 1]?.close ?? 0;
-    return {
-      timeframe,
-      status: 'RANGE',
-      tfScore: 0,
-      structureLabel: 'RANGE',
-      ema20: p,
-      ema50: p,
-      atr14: 0,
-      rsi14: 50,
-      adx14: 15,
-      nearestS: p,
-      nearestR: p,
-      slope: 0,
-      reasons: ['Data lilin belum mencukupi untuk analisis penuh.'],
-    };
-  }
-
-  const ema20Arr = calculateEMA(candles, 20);
-  const ema50Arr = calculateEMA(candles, Math.min(50, candles.length - 1));
-  const lastIdx = candles.length - 1;
-  const lastClose = candles[lastIdx].close;
-  const ema20 = roundPrice(ema20Arr[lastIdx]);
-  const ema50 = roundPrice(ema50Arr[lastIdx]);
-  const prevEma50 = ema50Arr[Math.max(0, lastIdx - 5)];
-  const ema50Slope = ema50 - prevEma50;
-  const ema20Slope = ema20Arr[lastIdx] - ema20Arr[Math.max(0, lastIdx - 5)];
-
-  const rsi14 = calculateRSI(candles, 14);
-  const atr14 = calculateATR(candles, 14);
-  const adx14 = calculateADX(candles, 14);
-  const macd = calculateMACD(candles);
-
-  // Recent swing HH/HL vs LH/LL detection
-  const recent = candles.slice(-24);
-  const firstHalf = recent.slice(0, 12);
-  const secondHalf = recent.slice(12);
-  const h1 = Math.max(...firstHalf.map((c) => c.high));
-  const l1 = Math.min(...firstHalf.map((c) => c.low));
-  const h2 = Math.max(...secondHalf.map((c) => c.high));
-  const l2 = Math.min(...secondHalf.map((c) => c.low));
-
-  let structureLabel: 'HH/HL' | 'LH/LL' | 'RANGE' = 'RANGE';
-  let tfScore = 0;
-  const reasons: string[] = [];
-
-  if (h2 > h1 && l2 > l1) {
-    structureLabel = 'HH/HL';
-    tfScore += 2;
-    reasons.push('Struktur HH/HL (naik)');
-  } else if (h2 < h1 && l2 < l1) {
-    structureLabel = 'LH/LL';
-    tfScore -= 2;
-    reasons.push('Struktur LH/LL (turun)');
-  } else {
-    reasons.push('Struktur konsolidasi (RANGE)');
-  }
-
-  // EMA20 / EMA50 alignment
-  if (lastClose > ema20 && ema20 > ema50) {
-    tfScore += 3;
-    reasons.push('Harga > EMA20 > EMA50');
-  } else if (lastClose < ema20 && ema20 < ema50) {
-    tfScore -= 3;
-    reasons.push('Harga < EMA20 < EMA50');
-  } else if (lastClose > ema50) {
-    tfScore += 1;
-    reasons.push('Harga di atas EMA50 (bercampur dengan EMA20)');
-  } else {
-    tfScore -= 1;
-    reasons.push('Harga di bawah EMA50 (bercampur dengan EMA20)');
-  }
-
-  // EMA50 slope
-  if (ema50Slope > 0.25) {
-    tfScore += 1;
-    reasons.push('EMA50 sedang naik');
-  } else if (ema50Slope < -0.25) {
-    tfScore -= 1;
-    reasons.push('EMA50 sedang turun');
-  } else {
-    reasons.push('EMA50 mendatar');
-  }
-
-  // MACD momentum
-  if (macd.hist >= 0) {
-    if (macd.hist >= macd.prevHist) {
-      tfScore += 2;
-      reasons.push('MACD positif & menguat');
-    } else {
-      tfScore += 1;
-      reasons.push('MACD positif tapi melemah');
-    }
-  } else {
-    if (macd.hist <= macd.prevHist) {
-      tfScore -= 2;
-      reasons.push('MACD negatif & menguat');
-    } else {
-      tfScore -= 1;
-      reasons.push('MACD negatif tapi melemah');
-    }
-  }
-
-  // RSI
-  if (rsi14 > 55) tfScore += 1;
-  else if (rsi14 < 45) tfScore -= 1;
-  const rsiNote =
-    rsi14 >= 70 ? ' (overbought)' : rsi14 <= 30 ? ' (oversold)' : '';
-  reasons.push(`RSI ${rsi14.toFixed(1)}${rsiNote}`);
-
-  // ADX
-  const adxLabel =
-    adx14 >= 35 ? 'trend kuat' : adx14 >= 20 ? 'trend wujud' : 'trend lemah / julat';
-  reasons.push(`ADX ${adx14.toFixed(1)} – ${adxLabel}`);
-
-  // Final BULL / BEAR / RANGE classification
-  let status: TrendStatus = 'RANGE';
-  if (tfScore >= 3) status = 'BULL';
-  else if (tfScore <= -3) status = 'BEAR';
-
-  const nearestS = roundPrice(Math.min(...candles.slice(-16).map((c) => c.low)));
-  const nearestR = roundPrice(Math.max(...candles.slice(-16).map((c) => c.high)));
-
-  return {
-    timeframe,
-    status,
-    tfScore,
-    structureLabel,
-    ema20,
-    ema50,
-    atr14,
-    rsi14,
-    adx14,
-    nearestS,
-    nearestR,
-    slope: roundPrice(ema20Slope),
-    reasons,
-  };
-}
-
-export function computeMTFTrends(candlesByTf: Record<TrendTimeframe, Candle[]>): MTFStatus[] {
-  const order: TrendTimeframe[] = ['M5', 'M15', 'M30', 'H1', 'H4'];
-  return order.map((tf) => computeTrendForCandles(candlesByTf[tf], tf));
-}
-
-export function detectH1Zones(
-  h1Candles: Candle[],
-  currentPrice: number,
-  config: EngineConfig,
-  m15Candles: Candle[] = []
-): PriceZone[] {
-  if (h1Candles.length < 15) return [];
-
-  const zoneHeight = Math.max(0.5, config.zoneWidthPips * config.usdPerPip);
-  const halfHeight = zoneHeight / 2;
-
-  interface WickPivot {
-    wickPrice: number; // Exact candle wick high (SELL) or wick low (BUY)
-    origSide: SignalDirection;
-    originTime: number;
-    weight: number;
-    source: 'H1 Swing' | 'H1 Base S/D';
-  }
-
-  const pivots: WickPivot[] = [];
-
-  // Helper to extract exact wick-anchored swing pivots from any timeframe
-  const scanCandles = (bars: Candle[], majorSpan: number, localSpan: number, baseWeight: number) => {
-    if (bars.length < localSpan * 2 + 3) return;
-    for (let i = localSpan; i < bars.length - localSpan; i++) {
-      const c = bars[i];
-      let isLocalHigh = true;
-      let isLocalLow = true;
-      for (let j = 1; j <= localSpan; j++) {
-        if (bars[i - j].high >= c.high || bars[i + j].high > c.high) isLocalHigh = false;
-        if (bars[i - j].low <= c.low || bars[i + j].low < c.low) isLocalLow = false;
-      }
-
-      let isMajorHigh = isLocalHigh && i >= majorSpan && i < bars.length - majorSpan;
-      let isMajorLow = isLocalLow && i >= majorSpan && i < bars.length - majorSpan;
-      if (isMajorHigh || isMajorLow) {
-        for (let j = localSpan + 1; j <= majorSpan; j++) {
-          if (isMajorHigh && (bars[i - j].high >= c.high || bars[i + j].high > c.high)) {
-            isMajorHigh = false;
-          }
-          if (isMajorLow && (bars[i - j].low <= c.low || bars[i + j].low < c.low)) {
-            isMajorLow = false;
-          }
-        }
-      }
-
-      if (isLocalHigh) {
-        const nextClose = bars[Math.min(bars.length - 1, i + 2)].close;
-        const impulse = c.high - nextClose;
-        pivots.push({
-          wickPrice: roundPrice(c.high),
-          origSide: 'SELL',
-          originTime: c.time,
-          weight: baseWeight * (isMajorHigh ? 2.2 : 1.0),
-          source: impulse > zoneHeight * 0.9 ? 'H1 Base S/D' : 'H1 Swing',
-        });
-      }
-
-      if (isLocalLow) {
-        const nextClose = bars[Math.min(bars.length - 1, i + 2)].close;
-        const impulse = nextClose - c.low;
-        pivots.push({
-          wickPrice: roundPrice(c.low),
-          origSide: 'BUY',
-          originTime: c.time,
-          weight: baseWeight * (isMajorLow ? 2.2 : 1.0),
-          source: impulse > zoneHeight * 0.9 ? 'H1 Base S/D' : 'H1 Swing',
-        });
-      }
-    }
-  };
-
-  // Pass 1A: Macro H1 swings (24–72h structure + SBR/RBS)
-  scanCandles(h1Candles, 4, 2, 1.35);
-
-  // Pass 1B: Recent M15 intraday swings (catches fresh live SnR Support x3 / Resistance right under/above price!)
-  if (m15Candles.length >= 12) {
-    scanCandles(m15Candles.slice(-96), 4, 2, 1.15);
-  }
-
-  // Pass 2: Cluster exact wick levels into wick-anchored bands (priceLow = wickLow for BUY, priceHigh = wickHigh for SELL)
-  interface ZoneCluster {
-    anchorLow: number;
-    anchorHigh: number;
-    midpoint: number;
-    totalWeight: number;
-    hadBuyPivot: boolean;
-    hadSellPivot: boolean;
-    originTime: number;
-    source: 'H1 Swing' | 'H1 Base S/D';
-    pivotCount: number;
-  }
-
-  const clusters: ZoneCluster[] = [];
-  const clusterTol = Math.max(zoneHeight * 0.9, 2.5);
-
-  for (const p of pivots) {
-    // Exact wick-anchored band for this pivot
-    const pLow = p.origSide === 'BUY' ? p.wickPrice : roundPrice(p.wickPrice - zoneHeight);
-    const pHigh = p.origSide === 'BUY' ? roundPrice(p.wickPrice + zoneHeight) : p.wickPrice;
-    const pMid = roundPrice((pLow + pHigh) / 2);
-
-    let bestCluster: ZoneCluster | null = null;
-    let bestDist = Infinity;
-    for (const cl of clusters) {
-      const d = Math.abs(cl.midpoint - pMid);
-      if (d <= clusterTol && d < bestDist) {
-        bestDist = d;
-        bestCluster = cl;
-      }
-    }
-
-    if (bestCluster) {
-      // Refine wick edge toward exact candle extreme while keeping tight zoneHeight
-      if (p.origSide === 'BUY') {
-        const refinedLow = roundPrice((bestCluster.anchorLow * bestCluster.totalWeight + p.wickPrice * p.weight) / (bestCluster.totalWeight + p.weight));
-        bestCluster.anchorLow = refinedLow;
-        bestCluster.anchorHigh = roundPrice(refinedLow + zoneHeight);
-      } else {
-        const refinedHigh = roundPrice((bestCluster.anchorHigh * bestCluster.totalWeight + p.wickPrice * p.weight) / (bestCluster.totalWeight + p.weight));
-        bestCluster.anchorHigh = refinedHigh;
-        bestCluster.anchorLow = roundPrice(refinedHigh - zoneHeight);
-      }
-      bestCluster.midpoint = roundPrice((bestCluster.anchorLow + bestCluster.anchorHigh) / 2);
-      bestCluster.totalWeight += p.weight;
-      bestCluster.hadBuyPivot = bestCluster.hadBuyPivot || p.origSide === 'BUY';
-      bestCluster.hadSellPivot = bestCluster.hadSellPivot || p.origSide === 'SELL';
-      bestCluster.originTime = Math.min(bestCluster.originTime, p.originTime);
-      bestCluster.pivotCount += 1;
-      if (p.source === 'H1 Base S/D') bestCluster.source = 'H1 Base S/D';
-    } else {
-      clusters.push({
-        anchorLow: pLow,
-        anchorHigh: pHigh,
-        midpoint: pMid,
-        totalWeight: p.weight,
-        hadBuyPivot: p.origSide === 'BUY',
-        hadSellPivot: p.origSide === 'SELL',
-        originTime: p.originTime,
-        source: p.source,
-        pivotCount: 1,
-      });
-    }
-  }
-
-  // Pass 3: Count true distinct candle touches & role-reversals on M15 (finer precision) + H1
-  const touchBars = m15Candles.length >= 24 ? m15Candles : h1Candles;
-  const touchTol = Math.max(0.25, zoneHeight * 0.12);
-
-  interface ScoredZone extends PriceZone {
-    rankScore: number;
-  }
-
-  const allScored: ScoredZone[] = clusters.map((cl, idx) => {
-    const priceLow = roundPrice(cl.anchorLow);
-    const priceHigh = roundPrice(cl.anchorHigh);
-    const midpoint = roundPrice((priceLow + priceHigh) / 2);
-
-    // Zone side strictly follows midpoint vs currentPrice (never flips prematurely on a wick)
-    const currentSide: SignalDirection = currentPrice >= midpoint ? 'BUY' : 'SELL';
-
-    let touches = 0;
-    let inTouch = false;
-    let closedAboveBefore = false;
-    let closedBelowBefore = false;
-
-    for (let i = 0; i < touchBars.length; i++) {
-      const bar = touchBars[i];
-      const wickHits = bar.low <= priceHigh + touchTol && bar.high >= priceLow - touchTol;
-      if (wickHits && !inTouch) {
-        touches += 1;
-        inTouch = true;
-      } else if (!wickHits) {
-        inTouch = false;
-      }
-      if (bar.close > priceHigh + halfHeight * 0.3) closedAboveBefore = true;
-      if (bar.close < priceLow - halfHeight * 0.3) closedBelowBefore = true;
-    }
-
-    let type: ZoneType;
-    if (currentSide === 'BUY') {
-      type = cl.hadSellPivot && closedBelowBefore ? 'RBS' : 'SnR Support';
-    } else {
-      type = cl.hadBuyPivot || closedAboveBefore ? 'SBR' : 'SnR Resistance';
-    }
-
-    const distUsd = Math.abs(currentPrice - midpoint);
-    const proximityBonus = Math.max(0, 12 - distUsd * 0.18);
-    const rankScore = cl.totalWeight + Math.min(touches, 6) * 1.45 + proximityBonus;
-
-    return {
-      id: `H1-Z-${idx + 1}`,
-      type,
-      side: currentSide,
-      priceLow,
-      priceHigh,
-      midpoint,
-      touches: Math.max(1, touches),
-      originTime: cl.originTime,
-      source: cl.source,
-      active: true,
-      rankScore,
-    };
-  });
-
-  // Pass 4: Deduplicate overlapping bands keeping the highest-touch / sharpest wick-anchored band
-  const minSeparation = Math.max(zoneHeight * 1.05, 3.15);
-  const deduped: ScoredZone[] = [];
-  for (const z of [...allScored].sort((a, b) => b.rankScore - a.rankScore)) {
-    const clash = deduped.some((d) => Math.abs(d.midpoint - z.midpoint) < minSeparation);
-    if (!clash) deduped.push(z);
-  }
-
-  const buyZones = deduped
-    .filter((z) => z.side === 'BUY')
-    .sort((a, b) => Math.abs(currentPrice - a.midpoint) - Math.abs(currentPrice - b.midpoint))
-    .slice(0, 3);
-  const sellZones = deduped
-    .filter((z) => z.side === 'SELL')
-    .sort((a, b) => Math.abs(currentPrice - a.midpoint) - Math.abs(currentPrice - b.midpoint))
-    .slice(0, 5);
-
-  return [...sellZones, ...buyZones]
-    .sort((a, b) => b.midpoint - a.midpoint)
-    .map(({ rankScore: _r, ...rest }) => rest);
-}
-
-export function detectMarketStructure(candles: Candle[]): StructureEvent[] {
-  if (candles.length < 20) return [];
-  const events: StructureEvent[] = [];
-  const pivotSpan = 4;
-
-  let lastSwingHigh: { price: number; time: number; broken: boolean } | null = null;
-  let lastSwingLow: { price: number; time: number; broken: boolean } | null = null;
-  let structureBias: SignalDirection | null = null;
-
-  for (let i = pivotSpan; i < candles.length; i++) {
-    const pivotIdx = i - pivotSpan;
-    if (pivotIdx >= pivotSpan) {
-      const p = candles[pivotIdx];
-      let isHigh = true;
-      let isLow = true;
-      for (let k = 1; k <= pivotSpan; k++) {
-        if (candles[pivotIdx - k].high >= p.high || candles[pivotIdx + k].high > p.high) isHigh = false;
-        if (candles[pivotIdx - k].low <= p.low || candles[pivotIdx + k].low < p.low) isLow = false;
-      }
-      if (isHigh) lastSwingHigh = { price: p.high, time: p.time, broken: false };
-      if (isLow) lastSwingLow = { price: p.low, time: p.time, broken: false };
-    }
-
-    const curr = candles[i];
-    if (lastSwingHigh && !lastSwingHigh.broken && curr.close > lastSwingHigh.price) {
-      const type: StructureType = structureBias === 'SELL' ? 'CHoCH' : 'BOS';
-      events.push({
-        id: `STR-${i}-B`,
-        type,
-        direction: 'BUY',
-        price: lastSwingHigh.price,
-        breakTime: curr.time,
-        originTime: lastSwingHigh.time,
-        candleIndex: i,
-      });
-      lastSwingHigh.broken = true;
-      structureBias = 'BUY';
-    }
-
-    if (lastSwingLow && !lastSwingLow.broken && curr.close < lastSwingLow.price) {
-      const type: StructureType = structureBias === 'BUY' ? 'CHoCH' : 'BOS';
-      events.push({
-        id: `STR-${i}-S`,
-        type,
-        direction: 'SELL',
-        price: lastSwingLow.price,
-        breakTime: curr.time,
-        originTime: lastSwingLow.time,
-        candleIndex: i,
-      });
-      lastSwingLow.broken = true;
-      structureBias = 'SELL';
-    }
-  }
-
-  return events.slice(-6);
-}
-
-/**
- * Detects SBO (Support Breakout — bearish candle breaking local low / rejection down)
- * and RBO (Resistance Breakout — bullish candle breaking local high / rejection up).
- */
-export function detectBreakoutMarkers(candles: Candle[]): BreakoutMarker[] {
-  if (candles.length < 12) return [];
-  const markers: BreakoutMarker[] = [];
-  const lookback = 5;
-
-  for (let i = lookback; i < candles.length; i++) {
-    const c = candles[i];
-    const prevSlice = candles.slice(i - lookback, i);
-    const prevHigh = Math.max(...prevSlice.map((x) => x.high));
-    const prevLow = Math.min(...prevSlice.map((x) => x.low));
-    const body = Math.abs(c.close - c.open);
-    const range = Math.max(0.01, c.high - c.low);
-
-    // RBO: strong bullish close above recent resistance or engulfing rejection off low
-    if (c.close > c.open && c.close > prevHigh && body / range >= 0.45) {
-      markers.push({
-        id: `RBO-${i}`,
-        type: 'RBO',
-        time: c.time,
-        price: c.low,
-        candleIndex: i,
-      });
-    } else if (c.close < c.open && c.close < prevLow && body / range >= 0.45) {
-      // SBO: strong bearish close below recent support
-      markers.push({
-        id: `SBO-${i}`,
-        type: 'SBO',
-        time: c.time,
-        price: c.high,
-        candleIndex: i,
-      });
-    }
-  }
-
-  // Keep well-spaced recent markers so labels stay crisp
-  const spaced: BreakoutMarker[] = [];
-  for (const m of markers) {
-    const prev = spaced[spaced.length - 1];
-    if (!prev || m.candleIndex - prev.candleIndex >= 4) {
-      spaced.push(m);
-    }
-  }
-  return spaced.slice(-6);
-}
-
-export function getKillzoneStatus(nowUtcMs: number): {
-  windows: KillzoneWindow[];
-  activeWindow: KillzoneWindow | null;
-  mytHourDecimal: number;
-} {
-  const myt = toMytDate(nowUtcMs);
-  const hour = myt.getUTCHours();
-  const min = myt.getUTCMinutes();
-  const mytHourDecimal = hour + min / 60;
-
-  const windows: KillzoneWindow[] = KILLZONE_DEFINITIONS.map((w) => ({
-    ...w,
-    isActive: hour >= w.startHour && hour < w.endHour,
-  }));
-
-  const activeWindow = windows.find((w) => w.isActive) ?? null;
-  return { windows, activeWindow, mytHourDecimal };
-}
-
-export function evaluateM15Confluence(
-  candlesByTf: Record<TrendTimeframe, Candle[]>,
-  h1Zones: PriceZone[],
-  m15Structures: StructureEvent[],
-  mtfTrends: MTFStatus[],
-  config: EngineConfig,
-  nowUtcMs: number
-): AIEngineResult {
-  const m15 = candlesByTf.M15;
-  const lastClosedM15 = m15[m15.length - 1];
-  const recentM15 = m15.slice(-4);
-  const price = lastClosedM15.close;
-
-  const calcDistUsd = (z: PriceZone) => {
-    if (price < z.priceLow) return z.priceLow - price;
-    if (price > z.priceHigh) return price - z.priceHigh;
-    return 0;
-  };
-
-  let nearestZone: PriceZone | null = null;
-  let minDistUsd = Number.POSITIVE_INFINITY;
-  let nearestBuyZone: PriceZone | null = null;
-  let minBuyDistUsd = Number.POSITIVE_INFINITY;
-  let nearestSellZone: PriceZone | null = null;
-  let minSellDistUsd = Number.POSITIVE_INFINITY;
-
-  for (const z of h1Zones) {
-    const d = calcDistUsd(z);
-    if (d < minDistUsd) {
-      minDistUsd = d;
-      nearestZone = z;
-    }
-    if (z.side === 'BUY' && d < minBuyDistUsd) {
-      minBuyDistUsd = d;
-      nearestBuyZone = z;
-    }
-    if (z.side === 'SELL' && d < minSellDistUsd) {
-      minSellDistUsd = d;
-      nearestSellZone = z;
-    }
-  }
-
-  const toPips = (usd: number) =>
-    usd === Number.POSITIVE_INFINITY ? 0 : Math.round((usd / config.usdPerPip) * 10) / 10;
-
-  const distanceToNearestZonePips = toPips(minDistUsd);
-  const distanceToBuyZonePips = toPips(minBuyDistUsd);
-  const distanceToSellZonePips = toPips(minSellDistUsd);
-
-  const latestStruct = m15Structures[m15Structures.length - 1] ?? null;
-  const candidateDirection: SignalDirection | null = nearestZone
-    ? nearestZone.side
-    : latestStruct
-      ? latestStruct.direction
-      : null;
-
-  const retestBuffer = config.usdPerPip * 12;
-  const zoneRetest = Boolean(
-    nearestZone &&
-      recentM15.some(
-        (c) => c.low <= nearestZone!.priceHigh + retestBuffer && c.high >= nearestZone!.priceLow - retestBuffer
-      )
-  );
-
-  const directionalStructureBreak = Boolean(
-    candidateDirection && m15Structures.slice(-2).some((s) => s.direction === candidateDirection)
-  );
-
-  const bullCount = mtfTrends.filter((t) => t.status === 'BULL').length;
-  const bearCount = mtfTrends.filter((t) => t.status === 'BEAR').length;
-  const alignedCount =
-    candidateDirection === 'BUY' ? bullCount : candidateDirection === 'SELL' ? bearCount : Math.max(bullCount, bearCount);
-
-  const mtfBiasAligned = alignedCount >= 3;
-  const { activeWindow } = getKillzoneStatus(nowUtcMs);
-
-  const zonePts = zoneRetest ? 30 : Math.max(0, Math.round(18 - distanceToNearestZonePips * 0.25));
-  const structPts = directionalStructureBreak ? 28 : latestStruct ? 10 : 0;
-  const mtfPts = Math.round((alignedCount / 5) * 30);
-  const kzPts = activeWindow ? 12 : 4;
-
-  const confluenceScore = Math.min(100, Math.max(0, zonePts + structPts + mtfPts + kzPts));
-
-  const factors: ConfluenceFactor[] = [
-    {
-      label: 'Retest Zon H1',
-      passed: zoneRetest,
-      points: zonePts,
-      maxPoints: 30,
-      detail: nearestZone
-        ? zoneRetest
-          ? `Lilin M15 menguji ${formatZoneBadgeLabel(nearestZone)}`
-          : `${distanceToNearestZonePips.toFixed(1)} pip dari ${nearestZone.type}`
-        : 'Tiada zon aktif',
-    },
-    {
-      label: 'Pecahan Struktur Searah',
-      passed: directionalStructureBreak,
-      points: structPts,
-      maxPoints: 28,
-      detail:
-        directionalStructureBreak && latestStruct
-          ? `${latestStruct.type} ${latestStruct.direction} disahkan pada M15`
-          : 'Menunggu BOS/CHoCH searah',
-    },
-    {
-      label: 'Keselarasan Bias MTF',
-      passed: mtfBiasAligned,
-      points: mtfPts,
-      maxPoints: 30,
-      detail: `${alignedCount}/5 timeframe selari (${bullCount} BULL · ${bearCount} BEAR)`,
-    },
-    {
-      label: 'Sesi Killzone MYT',
-      passed: Boolean(activeWindow),
-      points: kzPts,
-      maxPoints: 12,
-      detail: activeWindow ? `${activeWindow.name} aktif (${activeWindow.label})` : 'Luar tetingkap Killzone',
-    },
-  ];
-
-  let status: SignalStatus = 'WAIT';
-  if (
-    candidateDirection &&
-    zoneRetest &&
-    directionalStructureBreak &&
-    mtfBiasAligned &&
-    confluenceScore >= config.confluenceThreshold
-  ) {
-    status = candidateDirection;
-  }
-
-  // SELARI / CAMPURAN headline (matching reference guidance strip)
-  const dominantDir: SignalDirection | null =
-    bullCount >= 3 ? 'BUY' : bearCount >= 3 ? 'SELL' : null;
-  const alignmentBadge: 'SELARI' | 'CAMPURAN' = dominantDir ? 'SELARI' : 'CAMPURAN';
-  const alignmentHeadline =
-    dominantDir === 'BUY'
-      ? 'M15 dan timeframe besar selari BUY. Ikut arah BUY; entry terbaik di zon pullback, bukan kejar harga.'
-      : dominantDir === 'SELL'
-        ? 'M15 dan timeframe besar selari SELL. Ikut arah SELL; entry terbaik di zon pullback, bukan kejar harga.'
-        : 'Isyarat timeframe bercampur (RANGE). Tunggu retest zon H1 dan pecahan struktur M15 sebelum entry.';
-
-  let biasSummary = '';
-  if (status === 'BUY') {
-    biasSummary = `Bias menaik disahkan pada tutup lilin M15. Harga menguji zon ${nearestZone?.type ?? 'BUY'} dengan pecahan struktur menaik dan ${bullCount}/5 trend MTF BULL.`;
-  } else if (status === 'SELL') {
-    biasSummary = `Bias menurun disahkan pada tutup lilin M15. Harga menolak zon ${nearestZone?.type ?? 'SELL'} dengan pecahan struktur menurun dan ${bearCount}/5 trend MTF BEAR.`;
-  } else {
-    const missing: string[] = [];
-    if (!zoneRetest) missing.push('retest zon H1');
-    if (!directionalStructureBreak) missing.push('BOS/CHoCH searah');
-    if (!mtfBiasAligned) missing.push('keselarasan MTF');
-    if (confluenceScore < config.confluenceThreshold) missing.push(`skor >= ${config.confluenceThreshold}`);
-    biasSummary = `Mod WAIT aktif (${bullCount} BULL / ${bearCount} BEAR). Menunggu pengesahan tutup lilin M15 untuk: ${missing.join(', ')}.`;
-  }
-
-  return {
-    status,
-    candidateDirection,
-    confluenceScore,
-    threshold: config.confluenceThreshold,
-    biasSummary,
-    alignmentBadge,
-    alignmentHeadline,
-    nearestZone,
-    nearestBuyZone,
-    nearestSellZone,
-    distanceToNearestZonePips,
-    distanceToBuyZonePips,
-    distanceToSellZonePips,
-    checks: {
-      zoneRetest,
-      directionalStructureBreak,
-      mtfBiasAligned,
-    },
-    factors,
-    m15CloseTime: lastClosedM15.time,
-    m15ClosePrice: lastClosedM15.close,
-  };
-}
-
-export function computeTradeLevels(
-  aiState: AIEngineResult,
-  currentPrice: number,
-  config: EngineConfig
-): TradeLevels {
-  const direction: SignalDirection =
-    aiState.status !== 'WAIT' ? aiState.status : aiState.candidateDirection ?? 'BUY';
-
-  const isPreview = aiState.status === 'WAIT';
-  const entryPrice = isPreview && aiState.nearestZone ? aiState.nearestZone.midpoint : currentPrice;
-  const mult = direction === 'BUY' ? 1 : -1;
-
-  return {
-    direction,
-    isPreview,
-    entryPrice: roundPrice(entryPrice),
-    slPrice: roundPrice(entryPrice - mult * config.slPips * config.usdPerPip),
-    slPips: config.slPips,
-    tp1Price: roundPrice(entryPrice + mult * config.tp1Pips * config.usdPerPip),
-    tp1Pips: config.tp1Pips,
-    tp2Price: roundPrice(entryPrice + mult * config.tp2Pips * config.usdPerPip),
-    tp2Pips: config.tp2Pips,
-    tp3Price: roundPrice(entryPrice + mult * config.tp3Pips * config.usdPerPip),
-    tp3Pips: config.tp3Pips,
-    usdPerPip: config.usdPerPip,
-  };
-}
-
-export function filterSignalsByPeriod(
-  signals: SignalRecord[],
-  period: HistoryPeriodFilter,
-  nowUtcMs: number
-): SignalRecord[] {
-  if (period === 'Semua') return signals;
-
-  const nowMyt = toMytDate(nowUtcMs);
-  const startOfTodayUtc =
-    Date.UTC(nowMyt.getUTCFullYear(), nowMyt.getUTCMonth(), nowMyt.getUTCDate(), 0, 0, 0) -
-    MYT_OFFSET_MS;
-
-  if (period === 'Hari') {
-    return signals.filter((s) => s.timestampMs >= startOfTodayUtc);
-  }
-  if (period === 'Minggu') {
-    return signals.filter((s) => s.timestampMs >= startOfTodayUtc - 6 * 24 * 60 * 60 * 1000);
-  }
-  return signals.filter((s) => s.timestampMs >= startOfTodayUtc - 29 * 24 * 60 * 60 * 1000);
-}
-
-export function computePerformanceStats(records: SignalRecord[]): PerformanceMetrics {
-  const totalSignals = records.length;
-  if (totalSignals === 0) {
-    return {
-      winRate: 0,
-      totalSignals: 0,
-      netPips: 0,
-      tpHitCount: 0,
-      breakevenCount: 0,
-      stopLossCount: 0,
-      tpHitPct: 0,
-      breakevenPct: 0,
-      stopLossPct: 0,
-    };
-  }
-
-  let tpHitCount = 0;
-  let breakevenCount = 0;
-  let stopLossCount = 0;
-  let netPips = 0;
-
-  for (const r of records) {
-    netPips += r.pips;
-    if (r.outcome === 'TP1 Hit' || r.outcome === 'TP2 Hit' || r.outcome === 'TP3 Hit') {
-      tpHitCount += 1;
-    } else if (r.outcome === 'Breakeven') {
-      breakevenCount += 1;
-    } else {
-      stopLossCount += 1;
-    }
-  }
-
-  return {
-    winRate: Math.round((tpHitCount / totalSignals) * 1000) / 10,
-    totalSignals,
-    netPips,
-    tpHitCount,
-    breakevenCount,
-    stopLossCount,
-    tpHitPct: Math.round((tpHitCount / totalSignals) * 1000) / 10,
-    breakevenPct: Math.round((breakevenCount / totalSignals) * 1000) / 10,
-    stopLossPct: Math.round((stopLossCount / totalSignals) * 1000) / 10,
-  };
 }
 
 // ============================================================================
@@ -2821,7 +1615,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
   return (
     <div className="bg-[#0B0F14] border border-[#1B2430] rounded-xl overflow-hidden flex flex-col">
       {/* Chart Toolbar */}
-      <div className="px-3 sm:px-4 py-2.5 border-b border-[#1B2430] flex flex-wrap items-center justify-between gap-2 bg-[#080B0F]">
+      <div className="aurix-chart-tools px-3 sm:px-4 py-2.5 border-b border-[#1B2430] flex flex-wrap items-center justify-between gap-2 bg-[#080B0F]">
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex p-0.5 rounded-lg bg-[#05070A] border border-[#1B2430]">
             <button
@@ -2947,7 +1741,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
                 CHoCH / BOS
               </span>
             </div>
-            <span className="text-[10px] text-slate-500">{lang === 'en' ? 'Mouse wheel to zoom · Drag chart to pan · Drag right price axis to scale' : 'Skrol tetikus untuk zum · Seret carta untuk pan · Seret paksi harga tepi untuk skala'}</span>
+            <span className="hidden sm:inline text-[10px] text-slate-500">{lang === 'en' ? 'Mouse wheel to zoom · Drag chart to pan · Drag right price axis to scale' : 'Skrol tetikus untuk zum · Seret carta untuk pan · Seret paksi harga tepi untuk skala'}</span>
           </>
         ) : (
           <div className="flex flex-wrap items-center justify-between w-full gap-2">
@@ -2979,7 +1773,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
           {hoverInfo && (
             <div className="pointer-events-none absolute top-2.5 left-3 bg-[#0B0F14]/95 border border-[#243142] rounded-lg px-3 py-2 text-[11px] shadow-xl backdrop-blur-sm">
               <div className="text-slate-400 font-mono mb-1">{formatMytShort(hoverInfo.candle.time)} MYT</div>
-              <div className="grid grid-cols-4 gap-2.5 font-mono">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono">
                 <div>
                   <span className="text-slate-500 mr-1">O</span>
                   <span className="text-white">{hoverInfo.candle.open.toFixed(2)}</span>
@@ -3015,7 +1809,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
       <div className="px-3 sm:px-4 py-2 border-t border-[#18202B] bg-[#080B0F] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
         <div className="flex flex-wrap items-center gap-3">
           {nearestSellZone && (
-            <span className="inline-flex items-center gap-1.5 text-slate-300">
+            <span className="inline-flex flex-wrap items-center gap-1.5 text-slate-300">
               <span className="w-2 h-2 rounded-full bg-red-500" />
               <span className="text-red-400 font-semibold">Sell zone:</span>
               <span>
@@ -3025,7 +1819,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
             </span>
           )}
           {nearestBuyZone && (
-            <span className="inline-flex items-center gap-1.5 text-slate-300">
+            <span className="inline-flex flex-wrap items-center gap-1.5 text-slate-300">
               <span className="w-2 h-2 rounded-full bg-blue-500" />
               <span className="text-blue-400 font-semibold">Buy zone:</span>
               <span>
@@ -3055,21 +1849,53 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
 // ============================================================================
 
 export default function App() {
-  const demoFeedRef = useRef<IPriceFeedProvider | null>(null);
-  if (!demoFeedRef.current) {
-    demoFeedRef.current = new DemoXauPriceFeed(20261210);
+  const sessionControls = React.useContext(SessionControls);
+  const [mode, setMode] = useState<FeedMode>('live_binance');
+  const live = useLiveBook(mode === 'live_binance');
+  if (mode === 'live_binance' && !live.book) {
+    const en = safeStorageGet('xau_cd_lang', 'bm') === 'en';
+    return (
+      <main className="min-h-dvh grid place-items-center bg-[#05070A] px-5 text-slate-100">
+        <section className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-800 bg-[#0B0F14] p-6">
+          <h1 className="font-black tracking-widest">AURIX</h1>
+          <p role="status" className="text-sm text-slate-300">{live.failed
+            ? (en ? 'Live signals are unavailable. Reconnecting automatically.' : 'Isyarat langsung belum tersedia. Sambungan akan dicuba semula.')
+            : (en ? 'Syncing signals and history…' : 'Menyegerakkan isyarat dan rekod…')}</p>
+          {live.failed && <div className="flex flex-wrap gap-3">
+            <button className="rounded-lg bg-emerald-400 px-4 py-3 font-semibold text-black" onClick={live.refresh}>{en ? 'Retry' : 'Cuba lagi'}</button>
+            <button className="px-3 py-3 text-amber-300" onClick={() => setMode('demo')}>{en ? 'Open demo' : 'Buka demo'}</button>
+          </div>}
+          {sessionControls}
+        </section>
+      </main>
+    );
   }
+  return <Dashboard key={mode} live={mode === 'demo' ? null : live}
+    feedMode={mode} setFeedMode={setMode} />;
+}
 
-  const [feedMode, setFeedMode] = useState<FeedMode>('live_binance');
-  const [feedLoading, setFeedLoading] = useState<boolean>(true);
-  const [feedError, setFeedError] = useState<string | null>(null);
-  const [snapshot, setSnapshot] = useState<FeedSnapshot>(() => demoFeedRef.current!.getSnapshot());
-  const [config, setConfig] = useState<EngineConfig>(() => ({
+type Detail = SignalRecord | (Omit<SignalRecord, 'outcome'|'pips'> & {outcome:'Open', pips:0});
+
+function Dashboard({live, feedMode, setFeedMode}: {
+  live: ReturnType<typeof useLiveBook> | null;
+  feedMode: FeedMode;
+  setFeedMode: (mode:FeedMode) => void;
+}) {
+  const demoFeedRef = useRef<IPriceFeedProvider | null>(null);
+  if (!live && !demoFeedRef.current) demoFeedRef.current = new DemoXauPriceFeed(20261210);
+  const sessionControls = React.useContext(SessionControls);
+  const book = live?.book;
+  const active = book?.feed.active;
+  const feedLoading = live?.loading ?? false;
+  const [quote, setSnapshot] = useState<FeedSnapshot>(() => book?.feed.snapshot ?? demoFeedRef.current!.getSnapshot());
+  const snapshot = book && quote.candlesByTf !== book.feed.snapshot.candlesByTf ? book.feed.snapshot : quote;
+  const [demoConfig, setConfig] = useState<EngineConfig>(() => ({
     ...DEFAULT_CONFIG,
     brokerOffsetUsd: Number(safeStorageGet('xau_cd_broker_offset', '0')) || 0,
   }));
+  const config = live ? DEFAULT_CONFIG : demoConfig;
   const [timeframe, setTimeframe] = useState<ChartTimeframe>('M15');
-  const [selectedMtfDetail, setSelectedMtfDetail] = useState<TrendTimeframe | null>('M5');
+  const [selectedMtfDetail, setSelectedMtfDetail] = useState<TrendTimeframe | null>(null);
   const [chartViewMode, setChartViewMode] = useState<ChartViewMode>('confluence');
   const [isAutoLive, setIsAutoLive] = useState<boolean>(true);
   const [showEma, setShowEma] = useState<boolean>(true);
@@ -3107,7 +1933,7 @@ export default function App() {
     }
   });
   const [alertLog, setAlertLog] = useState<AlertLogItem[]>([]);
-  const prevSignalStatusRef = useRef<SignalStatus>('WAIT');
+  const prevSignalStatusRef = useRef<string>('');
   const [lang, setLang] = useState<UiLang>(() =>
     safeStorageGet('xau_cd_lang', 'bm') === 'en' ? 'en' : 'bm'
   );
@@ -3140,6 +1966,7 @@ export default function App() {
 
   const handleSelectSidebarTab = useCallback(
     (id: MainTab) => {
+      if (id === 'performance') setDirectionFilter('Semua');
       setActiveTab(id);
       const meta = SIDEBAR_NAV_ITEMS.find((x) => x.id === id);
       if (meta) setActiveTopTab(meta.topGroup);
@@ -3159,7 +1986,7 @@ export default function App() {
   );
   const [selectedNewsId, setSelectedNewsId] = useState<string>('n1');
   const [showInstallModal, setShowInstallModal] = useState<boolean>(false);
-  const [selectedSignal, setSelectedSignal] = useState<SignalRecord | null>(null);
+  const [selectedSignal, setSelectedSignal] = useState<Detail | null>(null);
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<{
     prompt: () => Promise<void>;
   } | null>(null);
@@ -3196,7 +2023,13 @@ export default function App() {
   }, []);
 
   const t = UI_COPY[lang];
-  const [signalHistory, setSignalHistory] = useState<SignalRecord[]>(() => createInitialDemoSignals());
+  const [demoHistory, setDemoHistory] = useState<SignalRecord[]>(() => live ? [] : createInitialDemoSignals());
+  const signalHistory = book?.history ?? demoHistory;
+  useEffect(() => {
+    if (selectedSignal?.outcome === 'Open' && live && active?.id !== selectedSignal.id) {
+      setSelectedSignal(signalHistory.find(row => row.id === selectedSignal.id) ?? null);
+    }
+  }, [active, signalHistory, selectedSignal, live]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Local Password Lock State
@@ -3210,6 +2043,27 @@ export default function App() {
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
   }, []);
+
+  useEffect(() => {
+    const version = import.meta.env.VITE_APP_VERSION?.trim();
+    if (!version) return;
+    const previous = safeStorageGet('aurix_seen_version', '');
+    if (previous && previous !== version) {
+      showToast(`Aurix dikemas kini · ${version.slice(0, 7)}`);
+    }
+    safeStorageSet('aurix_seen_version', version);
+  }, [showToast]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onWorkerMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'AURIX_APP_UPDATED') {
+        showToast(lang === 'en' ? 'Aurix update available · refresh the app' : 'Kemas kini Aurix tersedia · muat semula app');
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onWorkerMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onWorkerMessage);
+  }, [lang, showToast]);
 
   const dispatchAlert = useCallback(
     (kind: 'BUY' | 'SELL' | 'PRICE' | 'TEST', title: string, body: string) => {
@@ -3382,6 +2236,7 @@ export default function App() {
         pips: Number.isFinite(pips) ? Math.round(pips * 10) / 10 : 0,
         trades,
         note: pnlNoteInput.trim(),
+        importedIds: pnlEntries[selectedPnlDate]?.importedIds,
       };
       setPnlEntries((prev) => {
         const next = { ...prev, [selectedPnlDate]: entry };
@@ -3394,7 +2249,7 @@ export default function App() {
           : `Rekod P&L disimpan (${selectedPnlDate}): ${usd >= 0 ? '+' : ''}$${usd.toFixed(2)}`
       );
     },
-    [pnlUsdInput, pnlPipsInput, pnlTradesInput, pnlNoteInput, selectedPnlDate, lang, showToast]
+    [pnlUsdInput, pnlPipsInput, pnlTradesInput, pnlNoteInput, selectedPnlDate, lang, showToast, pnlEntries]
   );
 
   const handleDeletePnlEntry = useCallback(
@@ -3416,15 +2271,17 @@ export default function App() {
   const handleImportSignalsToPnl = useCallback(() => {
     const next: Record<string, PersonalPnlEntry> = { ...pnlEntries };
     for (const s of signalHistory) {
-      const d = toMytDate(s.timestampMs);
+      const d = toMytDate(s.closedAtMs ?? s.timestampMs);
       const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
       const cur = next[key] ?? { dateKey: key, pnlUsd: 0, pips: 0, trades: 0, note: 'Imported from Signal History' };
+      if (cur.importedIds?.includes(s.id)) continue;
       const usdDelta = roundPrice(s.pips * 1.0); // 0.10 lot = $1/pip
       next[key] = {
         ...cur,
         pnlUsd: roundPrice(cur.pnlUsd + usdDelta),
         pips: Math.round((cur.pips + s.pips) * 10) / 10,
         trades: cur.trades + 1,
+        importedIds: [...(cur.importedIds ?? []), s.id],
       };
     }
     setPnlEntries(next);
@@ -3466,90 +2323,31 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toastMsg]);
 
-  const refreshLiveBinance = useCallback(
-    async (manual = false) => {
-      setFeedLoading(true);
-      try {
-        const liveSnap = await fetchLiveBinanceSnapshot(config.brokerOffsetUsd);
-        setSnapshot(liveSnap);
-        setFeedError(null);
-        if (manual) {
-          showToast(`Data Live Binance PAXGUSDT dikemas kini (${liveSnap.lastPrice.toFixed(2)})`);
-        }
-      } catch {
-        setFeedError('Gagal menghubungi Binance API — menggunakan data DEMO sebagai sandaran.');
-        setSnapshot(demoFeedRef.current!.getSnapshot());
-        if (manual) {
-          showToast('Tidak dapat mencapai Binance API. Paparan beralih ke data DEMO.');
-        }
-      } finally {
-        setFeedLoading(false);
-      }
-    },
-    [config.brokerOffsetUsd, showToast]
-  );
+  const refreshLiveBinance = live?.refresh;
+  const publishedSnapshot = book?.feed.snapshot;
+  useEffect(() => {
+    if (!publishedSnapshot) return;
+    setSnapshot(publishedSnapshot);
+    let cancelled = false;
+    // A local quote may update the price display only. Closed candles, setup,
+    // entry, trade levels and the published ledger all come from the Worker.
+    const tick = async () => {
+      if (document.hidden) return;
+      const price = await fetchLiveBinanceTick(publishedSnapshot.basisOffsetUsd);
+      if (cancelled || price === null) return;
+      setSnapshot(prev => ({...prev, lastPrice:price, bid:roundPrice(price - 0.15),
+        ask:roundPrice(price + 0.15), updatedAtMs:Date.now()}));
+    };
+    void tick();
+    const timer = setInterval(tick, 3000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [publishedSnapshot]);
 
   useEffect(() => {
-    if (feedMode === 'live_binance') {
-      refreshLiveBinance(false);
-    } else {
-      setFeedError(null);
-      setFeedLoading(false);
-      setSnapshot(demoFeedRef.current!.getSnapshot());
-    }
-  }, [feedMode, refreshLiveBinance]);
-
-  useEffect(() => {
-    if (!isAutoLive) return;
-
-    if (feedMode === 'live_binance') {
-      const tickId = setInterval(async () => {
-        const liveP = await fetchLiveBinanceTick(snapshot.basisOffsetUsd);
-        if (liveP === null) return;
-        setSnapshot((prev) => {
-          if (prev.isDemo) return prev;
-          const updatedByTf = { ...prev.candlesByTf };
-          (['M5', 'M15', 'M30', 'H1', 'H4'] as TrendTimeframe[]).forEach((tf) => {
-            const arr = prev.candlesByTf[tf];
-            if (arr.length > 0) {
-              const last = arr[arr.length - 1];
-              const nextLast: Candle = {
-                ...last,
-                close: liveP,
-                high: Math.max(last.high, liveP),
-                low: Math.min(last.low, liveP),
-              };
-              updatedByTf[tf] = [...arr.slice(0, -1), nextLast];
-            }
-          });
-          return {
-            ...prev,
-            lastPrice: liveP,
-            bid: roundPrice(liveP - 0.15),
-            ask: roundPrice(liveP + 0.15),
-            updatedAtMs: Date.now(),
-            candlesByTf: updatedByTf,
-          };
-        });
-      }, 3000);
-
-      const candleRefreshId = setInterval(() => {
-        refreshLiveBinance(false);
-      }, 30000);
-
-      return () => {
-        clearInterval(tickId);
-        clearInterval(candleRefreshId);
-      };
-    }
-
-    const demoId = setInterval(() => {
-      if (demoFeedRef.current) {
-        setSnapshot(demoFeedRef.current.stepTick());
-      }
-    }, 1500);
-    return () => clearInterval(demoId);
-  }, [isAutoLive, feedMode, snapshot.basisOffsetUsd, refreshLiveBinance]);
+    if (live || !isAutoLive) return;
+    const timer = setInterval(() => setSnapshot(demoFeedRef.current!.stepTick()), 1500);
+    return () => clearInterval(timer);
+  }, [isAutoLive, live]);
 
   // Run Signal Engine
   const mtfTrends = useMemo(() => computeMTFTrends(snapshot.candlesByTf), [snapshot.candlesByTf]);
@@ -3567,7 +2365,7 @@ export default function App() {
   );
 
   const aiState = useMemo(
-    () =>
+    () => book?.feed.ai ??
       evaluateM15Confluence(
         snapshot.candlesByTf,
         h1Zones,
@@ -3576,12 +2374,12 @@ export default function App() {
         config,
         snapshot.updatedAtMs
       ),
-    [snapshot.candlesByTf, h1Zones, m15Structures, mtfTrends, config, snapshot.updatedAtMs]
+    [book, snapshot.candlesByTf, h1Zones, m15Structures, mtfTrends, config, snapshot.updatedAtMs]
   );
 
   const tradeLevels = useMemo(
-    () => computeTradeLevels(aiState, snapshot.lastPrice, config),
-    [aiState, snapshot.lastPrice, config]
+    () => active?.levels ?? computeTradeLevels(aiState, snapshot.lastPrice, config),
+    [active, aiState, snapshot.lastPrice, config]
   );
 
   const killzoneInfo = useMemo(() => getKillzoneStatus(snapshot.updatedAtMs), [snapshot.updatedAtMs]);
@@ -3614,7 +2412,7 @@ export default function App() {
 
   const handleStepM15Close = useCallback(() => {
     if (feedMode === 'live_binance') {
-      refreshLiveBinance(true);
+      refreshLiveBinance?.();
       return;
     }
     if (!demoFeedRef.current) return;
@@ -3647,7 +2445,7 @@ export default function App() {
       const latestStruct = nextM15Struct[nextM15Struct.length - 1];
 
       const newRec: SignalRecord = {
-        id: `SIG-LIVE-${String(signalHistory.length + 1).padStart(3, '0')}`,
+        id: `SIG-DEMO-${String(signalHistory.length + 1).padStart(3, '0')}`,
         direction: nextAi.status,
         timestampMs: nextSnap.updatedAtMs,
         entryPrice: nextSnap.lastPrice,
@@ -3658,7 +2456,7 @@ export default function App() {
         pips: picked.pips,
         session: kz ? (kz.name as SignalRecord['session']) : 'Off-Session',
       };
-      setSignalHistory((prev) => [newRec, ...prev]);
+      setDemoHistory((prev) => [newRec, ...prev]);
       showToast(`Isyarat ${nextAi.status} dijana pada tutup lilin M15 (${nextSnap.lastPrice.toFixed(2)})`);
     } else {
       showToast(`Lilin M15 ditutup @ ${nextSnap.lastPrice.toFixed(2)} — Status: WAIT (Skor ${nextAi.confluenceScore})`);
@@ -3666,12 +2464,13 @@ export default function App() {
   }, [feedMode, refreshLiveBinance, config, signalHistory.length, showToast]);
 
   const handleResetDefaults = useCallback(() => {
+    if (feedMode !== 'demo') return;
     setConfig(DEFAULT_CONFIG);
     safeStorageSet('xau_cd_broker_offset', '0');
-    if (feedMode === 'demo' && demoFeedRef.current) {
+    if (demoFeedRef.current) {
       setSnapshot(demoFeedRef.current.reset());
     }
-    setSignalHistory(createInitialDemoSignals());
+    setDemoHistory(createInitialDemoSignals());
     showToast('Tetapan lalai telah ditetapkan semula');
   }, [feedMode, showToast]);
 
@@ -3712,8 +2511,8 @@ export default function App() {
   };
 
   const periodFilteredSignals = useMemo(
-    () => filterSignalsByPeriod(signalHistory, periodFilter, snapshot.updatedAtMs),
-    [signalHistory, periodFilter, snapshot.updatedAtMs]
+    () => filterSignalsByPeriod(signalHistory, periodFilter, book?.serverTime ?? snapshot.updatedAtMs),
+    [signalHistory, periodFilter, book?.serverTime, snapshot.updatedAtMs]
   );
 
   const displayedSignals = useMemo(() => {
@@ -3754,9 +2553,9 @@ export default function App() {
       string,
       { label: string; sortKey: number; wins: number; total: number; netPips: number }
     >();
-    const source = periodFilteredSignals.length > 0 ? periodFilteredSignals : signalHistory;
+    const source = displayedSignals;
     for (const s of source) {
-      const d = toMytDate(s.timestampMs);
+      const d = toMytDate(s.closedAtMs ?? s.timestampMs);
       const dd = String(d.getUTCDate()).padStart(2, '0');
       const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
       const key = `${d.getUTCFullYear()}-${mm}-${dd}`;
@@ -3779,80 +2578,14 @@ export default function App() {
         ...row,
         winRate: row.total > 0 ? Math.round((row.wins / row.total) * 1000) / 10 : 0,
       }));
-  }, [periodFilteredSignals, signalHistory]);
+  }, [displayedSignals]);
 
   const highImpactUsdNews = useMemo(
-    () => [
-      {
-        id: 'n1',
-        tag: 'CPI',
-        categoryEn: 'Consumer Inflation',
-        categoryBm: 'Inflasi Pengguna',
-        title: 'Core CPI m/m',
-        prev: '0.3%',
-        est: '0.2%',
-        act: '—',
-        status: 'DONE' as const,
-        timeMyt: 'Thu, Dec 10, 9:30 PM MYT',
-        preReleaseBias: 'BUY' as const,
-        preReleasePct: 57,
-        forecastNoteEn: 'The forecast is weaker than last time, which leans dollar-negative and gold-positive.',
-        forecastNoteBm: 'Ramalan lebih rendah daripada sebelumnya, yang cenderung melemahkan USD dan menyokong kenaikan emas.',
-      },
-      {
-        id: 'n2',
-        tag: 'JOBS',
-        categoryEn: 'US Labor Market',
-        categoryBm: 'Pasaran Buruh AS',
-        title: 'Unemployment Claims',
-        prev: '224K',
-        est: '220K',
-        act: '—',
-        status: 'DONE' as const,
-        timeMyt: 'Thu, Dec 10, 9:30 PM MYT',
-        preReleaseBias: 'SELL' as const,
-        preReleasePct: 54,
-        forecastNoteEn: 'Lower claims forecast leans slightly dollar-positive and gold-negative before release.',
-        forecastNoteBm: 'Ramalan tuntutan pengangguran lebih rendah cenderung menyokong USD dan menekan emas sebelum keluaran.',
-      },
-      {
-        id: 'n3',
-        tag: 'PPI',
-        categoryEn: 'Producer Inflation',
-        categoryBm: 'Inflasi Pengeluar',
-        title: 'Core PPI m/m',
-        prev: '0.2%',
-        est: '0.2%',
-        act: '—',
-        status: 'UPCOMING' as const,
-        timeMyt: 'Fri, Dec 11, 9:30 PM MYT',
-        preReleaseBias: 'BUY' as const,
-        preReleasePct: 52,
-        forecastNoteEn: 'Flat producer inflation forecast keeps focus on the actual surprise versus 0.2%.',
-        forecastNoteBm: 'Ramalan inflasi pengeluar mendatar menjadikan kejutan angka sebenar berbanding 0.2% penentu arah.',
-      },
-      {
-        id: 'n4',
-        tag: 'FOMC',
-        categoryEn: 'Federal Reserve Policy',
-        categoryBm: 'Dasar Rizab Persekutuan',
-        title: 'FOMC Economic Projections & Rate Decision',
-        prev: '4.50%',
-        est: '4.25%',
-        act: '—',
-        status: 'UPCOMING' as const,
-        timeMyt: 'Thu, Dec 17, 3:00 AM MYT',
-        preReleaseBias: 'BUY' as const,
-        preReleasePct: 62,
-        forecastNoteEn: 'Expected 25 bps cut leans dollar-negative and gold-positive, watch dot-plot guidance closely.',
-        forecastNoteBm: 'Jangkaan pemotongan kadar 25 bps cenderung melemahkan USD dan menyokong emas; perhatikan panduan FOMC.',
-      },
-    ],
-    []
+    () => (book?.news?.events ?? []).filter((event) => event.impact === 'High' || event.impact === 'Medium'),
+    [book?.news?.events]
   );
-
   const selectedNewsItem = useMemo(
-    () => highImpactUsdNews.find((n) => n.id === selectedNewsId) ?? highImpactUsdNews[0],
+    () => highImpactUsdNews.find((item) => item.id === selectedNewsId) ?? highImpactUsdNews[0] ?? null,
     [highImpactUsdNews, selectedNewsId]
   );
   const activeSignalCount = aiState.status === 'BUY' || aiState.status === 'SELL' ? 1 : 0;
@@ -3969,6 +2702,7 @@ export default function App() {
 
   // Watch live XAU/USD price against armed custom price alerts
   useEffect(() => {
+    if (!book || snapshot.updatedAtMs === book.feed.snapshot.updatedAtMs) return;
     const price = snapshot.lastPrice;
     if (!Number.isFinite(price) || priceAlerts.length === 0) return;
     const hitIds: string[] = [];
@@ -3993,27 +2727,18 @@ export default function App() {
         return next;
       });
     }
-  }, [snapshot.lastPrice, priceAlerts, dispatchAlert, lang]);
+  }, [snapshot.lastPrice, snapshot.updatedAtMs, book, priceAlerts, dispatchAlert, lang]);
 
-  // Watch AI Engine status transition WAIT -> BUY/SELL
   useEffect(() => {
-    const prev = prevSignalStatusRef.current;
-    if (prev !== aiState.status && (aiState.status === 'BUY' || aiState.status === 'SELL')) {
-      const isBuySig = aiState.status === 'BUY';
-      const z = isBuySig ? aiState.nearestBuyZone : aiState.nearestSellZone;
-      const grade = getSignalGrade(aiState.confluenceScore);
-      const zRange = z ? `${z.priceLow.toFixed(2)}–${z.priceHigh.toFixed(2)}` : snapshot.lastPrice.toFixed(2);
-      const shortSnr = z
-        ? `${z.type === 'SBR' ? 'SBR · S→R' : z.type === 'RBS' ? 'RBS · R→S' : `${z.type} ×${z.touches}`} (M15 Reject)`
-        : 'M15 Confluence';
-      dispatchAlert(
-        aiState.status,
-        `GOLD ${aiState.status} NOW [${grade}]`,
-        `ZONE: ${zRange.replace('–', ' - ')}\nSL: ${(tradeLevels.slPrice ?? snapshot.lastPrice).toFixed(2)}\nTP: ${(tradeLevels.tp2Price ?? snapshot.lastPrice).toFixed(2)}\n${shortSnr}`
-      );
-    }
-    prevSignalStatusRef.current = aiState.status;
-  }, [aiState.status, aiState.confluenceScore, aiState.nearestBuyZone, aiState.nearestSellZone, snapshot.lastPrice, tradeLevels, dispatchAlert]);
+    if (!active || prevSignalStatusRef.current === active.id) return;
+    prevSignalStatusRef.current = active.id;
+    if (safeStorageGet('aurix_last_alert') === active.id) return;
+    safeStorageSet('aurix_last_alert', active.id);
+    dispatchAlert(active.direction,
+      'AURIX · ' + active.direction + ' @ ' + active.entryPrice.toFixed(2),
+      'SL ' + active.levels.slPrice.toFixed(2) + ' · TP1 ' + active.levels.tp1Price.toFixed(2) +
+        ' · ' + formatMytShort(active.timestampMs) + ' MYT');
+  }, [active, dispatchAlert]);
 
   const lotCalc = useMemo(() => {
     const capital = Number(lotCapitalInput);
@@ -4069,9 +2794,12 @@ export default function App() {
   const dailyDeltaUsd = roundPrice(snapshot.lastPrice - snapshot.dailyOpen);
   const dailyDeltaPct = snapshot.dailyOpen > 0 ? (dailyDeltaUsd / snapshot.dailyOpen) * 100 : 0;
   const isUpDay = dailyDeltaUsd >= 0;
+  const zoneDistance = (zone: PriceZone | null) => zone
+    ? Math.max(zone.priceLow - snapshot.lastPrice, snapshot.lastPrice - zone.priceHigh, 0) / config.usdPerPip
+    : 0;
 
   return (
-    <div className="min-h-screen bg-[#05070A] text-white font-sans selection:bg-[#00E676]/30 selection:text-white">
+    <div className="aurix-app min-h-screen bg-[#05070A] text-white font-sans selection:bg-[#00E676]/30 selection:text-white">
       {/* PASSWORD LOCK OVERLAY */}
       {isLocked && (
         <div className="fixed inset-0 z-50 bg-[#05070A]/95 backdrop-blur-xl flex items-center justify-center p-4">
@@ -4113,7 +2841,7 @@ export default function App() {
 
       {/* Toast Notification */}
       {toastMsg && (
-        <div className="fixed bottom-16 right-4 z-50 bg-[#0D131B] border border-[#00E676]/50 text-white px-4 py-2.5 rounded-lg shadow-2xl flex items-center gap-2 text-xs font-medium">
+        <div className="fixed bottom-16 right-4 max-sm:left-4 max-sm:wrap-anywhere z-50 bg-[#0D131B] border border-[#00E676]/50 text-white px-4 py-2.5 rounded-lg shadow-2xl flex items-center gap-2 text-xs font-medium">
           <Zap className="w-4 h-4 text-[#00E676] shrink-0" />
           <span>{toastMsg}</span>
         </div>
@@ -4126,7 +2854,7 @@ export default function App() {
           onClick={scrollToTopSmooth}
           aria-label={lang === 'en' ? 'Scroll to top' : 'Skrol ke atas'}
           title={lang === 'en' ? 'Back to top' : 'Kembali ke atas'}
-          className="fixed bottom-4 right-4 z-40 px-3 py-2.5 rounded-full bg-[#00E676] text-[#05070A] font-bold text-xs shadow-[0_0_20px_rgba(0,230,118,0.45)] hover:brightness-110 active:scale-95 transition-all inline-flex items-center gap-1.5 cursor-pointer"
+          className="fixed bottom-4 right-4 max-sm:bottom-[max(.75rem,env(safe-area-inset-bottom))] max-sm:size-11 justify-center z-40 px-3 py-2.5 rounded-full bg-[#00E676] text-[#05070A] font-bold text-xs shadow-[0_0_20px_rgba(0,230,118,0.45)] hover:brightness-110 active:scale-95 transition-all inline-flex items-center gap-1.5 cursor-pointer"
         >
           <ArrowUp className="w-4 h-4" />
           <span className="hidden sm:inline">{lang === 'en' ? 'Top' : 'Atas'}</span>
@@ -4134,14 +2862,14 @@ export default function App() {
       )}
 
       {/* TOP HEADER BAR */}
-      <header className="sticky top-0 z-30 bg-[#05070A]/95 backdrop-blur-md border-b border-[#18202B]">
-        <div className="max-w-[1520px] mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+      <header className="sm:sticky top-0 z-30 bg-[#05070A]/95 backdrop-blur-md border-b border-[#18202B]">
+        <div className="max-w-[1520px] mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-2.5">
             <button
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
               aria-label={mobileMenuOpen ? 'Tutup sidebar' : 'Buka sidebar'}
-              className="lg:hidden p-2 rounded-lg bg-[#0E141C] border border-[#1E293B] text-white hover:border-[#00E676]/60 hover:text-[#00E676] transition-colors cursor-pointer"
+              className="lg:hidden p-2 max-sm:size-11 shrink-0 grid place-items-center rounded-lg bg-[#0E141C] border border-[#1E293B] text-white hover:border-[#00E676]/60 hover:text-[#00E676] transition-colors cursor-pointer"
             >
               {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
             </button>
@@ -4163,20 +2891,20 @@ export default function App() {
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-slate-400 flex items-center gap-1.5">
+              <p className="text-xs sm:text-[11px] text-slate-400 flex items-center gap-1.5">
                 <Clock className="w-3 h-3 text-[#00E676]" />
                 <span className="font-mono">{formatMytFull(snapshot.updatedAtMs)}</span>
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 sm:gap-5 bg-[#0B0F14] border border-[#1B2430] rounded-lg px-3.5 py-1.5">
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold flex items-center gap-1.5">
-                <span>XAU/USD Spot</span>
+          <div className="flex max-sm:w-full items-center gap-3 sm:gap-5 bg-[#0B0F14] border border-[#1B2430] rounded-lg px-2.5 sm:px-3.5 py-1.5">
+            <div className="max-sm:flex max-sm:w-full max-sm:items-center max-sm:justify-between max-sm:gap-2">
+              <div className="text-[11px] sm:text-[10px] uppercase tracking-wider text-slate-400 font-semibold flex max-sm:flex-col max-sm:items-start items-center sm:gap-1.5">
+                <span>XAU/USD · PAXG</span>
                 {feedLoading && <span className="text-[#00E676]">· {t.connecting}</span>}
               </div>
-              <div className="flex items-baseline gap-2">
+              <div className="flex flex-wrap justify-end items-baseline gap-x-2">
                 <span className="text-lg sm:text-xl font-bold font-mono tracking-tight text-white">
                   {snapshot.lastPrice.toFixed(2)}
                 </span>
@@ -4208,7 +2936,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <div className="aurix-actions flex flex-wrap items-center gap-1.5 sm:gap-2">
             {/* BM | EN Language Switcher */}
             <div className="inline-flex p-0.5 rounded-lg bg-[#0B0F14] border border-[#1E293B]" aria-label="Language switcher">
               <button
@@ -4300,8 +3028,10 @@ export default function App() {
               </button>
             </div>
 
+            <div className="aurix-tools sm:contents">
             <button
               type="button"
+              hidden={!!live}
               onClick={() => setIsAutoLive((v) => !v)}
               className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
                 isAutoLive
@@ -4361,6 +3091,7 @@ export default function App() {
               <SlidersHorizontal className="w-3.5 h-3.5 text-[#00E676]" />
               <span>{t.settings}</span>
             </button>
+            </div>
           </div>
         </div>
       </header>
@@ -4368,7 +3099,7 @@ export default function App() {
       {/* TOP SUB-BAR: TWO PRIMARY TABS (Dashboard & Rekod) */}
       <div className="bg-[#070B0F] border-b border-[#16202A] px-3 sm:px-5 py-2">
         <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center p-1 rounded-xl bg-[#0B0F14] border border-[#1B2430] gap-1">
+          <div className="inline-flex max-sm:w-full max-sm:*:flex-1 max-sm:*:min-h-10 max-sm:*:text-sm items-center p-1 rounded-xl bg-[#0B0F14] border border-[#1B2430] gap-1">
             <button
               type="button"
               onClick={() => handleSelectTopTab('dashboard')}
@@ -4395,7 +3126,7 @@ export default function App() {
 
           <div className="hidden sm:flex items-center gap-2 text-[11px] font-mono text-slate-400">
             <span className="w-2 h-2 rounded-full bg-[#00E676] animate-pulse" />
-            <span>{isAutoLive ? t.monitoringActive : t.monitoringPaused}</span>
+            <span>{!isAutoLive ? t.monitoringPaused : live ? t.monitoringActive : 'Simulasi · DEMO'}</span>
           </div>
         </div>
       </div>
@@ -4414,7 +3145,7 @@ export default function App() {
         {/* LEFT SIDEBAR: 9 ORDERED ITEMS */}
         <aside
           aria-label="Navigasi sisi"
-          className={`fixed lg:sticky top-16 left-0 z-40 h-[calc(100vh-4rem)] bg-[#080C11] border-r border-[#16202A] flex flex-col justify-between transition-all duration-200 shrink-0 ${
+          className={`fixed lg:sticky top-16 left-0 z-40 h-[calc(100dvh-4rem)] max-sm:pb-2 bg-[#080C11] border-r border-[#16202A] flex flex-col justify-between transition-all duration-200 shrink-0 ${
             mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
           } ${sidebarCollapsed ? 'w-60 lg:w-[68px]' : 'w-60'}`}
         >
@@ -4447,7 +3178,7 @@ export default function App() {
                       type="button"
                       onClick={() => handleSelectSidebarTab(item.id)}
                       title={label}
-                      className={`w-full group relative flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer ${
+                      className={`w-full group relative flex items-center gap-3 px-3 py-2.5 max-sm:min-h-11 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
                         isActive
                           ? 'bg-[#00E676]/15 text-white border border-[#00E676]/45 shadow-[0_0_16px_rgba(0,230,118,0.12)]'
                           : 'text-slate-300 hover:text-white hover:bg-[#101720] border border-transparent'
@@ -4484,6 +3215,7 @@ export default function App() {
             </ul>
           </div>
 
+          <div className="p-2.5 lg:hidden">{sessionControls}</div>
           <div className="hidden lg:flex p-2.5 border-t border-[#16202A]">
             <button
               type="button"
@@ -4500,31 +3232,32 @@ export default function App() {
           </div>
         </aside>
 
+        <div className="fixed bottom-3 left-3 z-40 hidden lg:block">{sessionControls}</div>
         {/* MAIN CONTENT AREA */}
-        <main className="flex-1 min-w-0 px-3 sm:px-5 py-4 space-y-4">
-          {feedError && (
-            <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
-              <span>{feedError}</span>
-              <button
-                type="button"
-                onClick={() => refreshLiveBinance(true)}
-                className="px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 font-semibold cursor-pointer"
-              >
-                {t.reconnect}
-              </button>
+        <main className="flex-1 min-w-0 px-2.5 sm:px-5 py-3 sm:py-4 space-y-3 sm:space-y-4">
+          {!live ? (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 p-3 text-sm text-amber-200">
+              {lang === 'en' ? 'DEMO · Simulated signals and results' : 'DEMO · Isyarat dan prestasi simulasi'}
+            </div>
+          ) : ['history', 'performance', 'leaderboard'].includes(activeTab) && (
+            <div className="text-sm leading-relaxed text-slate-300">
+              {lang === 'en'
+                ? 'Closed signals only. The first touch of TP1 or SL determines the result. Open signals and uncertain outcomes are excluded.'
+                : 'Rekod hanya dikira selepas harga menyentuh TP1 atau SL dahulu. Isyarat terbuka dan keputusan yang tidak pasti dikecualikan.'}
+              {book!.feed.ambiguous > 0 && <span className="ml-2 text-amber-300">{lang === 'en' ? 'Uncertain' : 'Tidak pasti'} · {book!.feed.ambiguous}</span>}
             </div>
           )}
 
         {activeTab === 'live' && (
           <>
             {/* TOP PANEL: LIVE SIGNAL (ATAS SEKALI) */}
-            <section className="bg-[#0B0F14] border border-[#1B2430] rounded-xl p-4 space-y-3.5">
+            <section className="aurix-signal bg-[#0B0F14] border border-[#1B2430] rounded-xl p-3 sm:p-4 space-y-3 sm:space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <div className="inline-flex items-center gap-2">
                     <Radio className="w-4 h-4 text-[#00E676]" />
-                    <h2 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-white">
-                      {t.liveSignalTitle}
+                    <h2 className="text-sm font-bold uppercase tracking-wider text-white">
+                      {live ? t.liveSignalTitle : 'DEMO'}
                     </h2>
                   </div>
                   <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-black uppercase tracking-wider bg-[#00E676]/15 text-[#00E676] border border-[#00E676]/40">
@@ -4539,22 +3272,22 @@ export default function App() {
                     }`}
                   />
                   <span className={isAutoLive ? 'text-[#00E676]' : 'text-amber-300'}>
-                    {isAutoLive ? t.monitoringActive : t.monitoringPaused}
+                    {!isAutoLive ? t.monitoringPaused : live ? t.monitoringActive : 'Simulasi · DEMO'}
                   </span>
                 </div>
               </div>
 
               {aiState.status === 'BUY' || aiState.status === 'SELL' ? (
                 <div
-                  className={`rounded-xl p-3.5 sm:p-4 border flex flex-wrap items-center justify-between gap-3 ${
+                  className={`rounded-xl p-3 sm:p-4 border flex flex-wrap items-center justify-between gap-3 ${
                     aiState.status === 'BUY'
                       ? 'bg-blue-600/15 border-blue-500/50'
                       : 'bg-red-600/15 border-red-500/50'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
+                  <div className="aurix-setup flex items-center gap-3">
                     <div
-                      className={`w-12 h-12 rounded-xl flex items-center justify-center font-black text-sm border ${
+                      className={`w-12 h-12 shrink-0 rounded-xl flex items-center justify-center font-black text-sm border ${
                         aiState.status === 'BUY'
                           ? 'bg-blue-600/30 border-blue-400 text-blue-100'
                           : 'bg-red-600/30 border-red-400 text-red-100'
@@ -4565,36 +3298,36 @@ export default function App() {
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm sm:text-base font-black text-white">
-                          XAUUSD · {aiState.status} @ {snapshot.lastPrice.toFixed(2)}
+                          XAUUSD · {aiState.status} @ {tradeLevels.entryPrice.toFixed(2)}
                         </span>
                         <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-[#00E676]/20 text-[#00E676] border border-[#00E676]/40">
                           {getSignalGrade(aiState.confluenceScore)}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-300 mt-0.5">{t.activeSetupDetected} · {aiState.biasSummary}</p>
+                      <p className="text-sm sm:text-xs text-slate-300 mt-0.5">{active && <strong className="block mb-1 font-mono text-slate-100">{formatMytShort(active.timestampMs)} MYT · #{Math.floor(active.timestampMs / 60000)}</strong>}{aiState.biasSummary}</p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-3 font-mono text-xs">
+                  <div className="aurix-signal-summary flex items-center gap-3 font-mono text-xs">
                     <div className="bg-[#080B0F] border border-[#1E293B] rounded-lg px-3 py-1.5 text-center">
                       <div className="text-[10px] text-slate-400">{t.scoreLabel}</div>
                       <div className="font-bold text-[#00E676]">{aiState.confluenceScore}/100</div>
                     </div>
                     <div className="bg-[#080B0F] border border-[#1E293B] rounded-lg px-3 py-1.5 text-center">
                       <div className="text-[10px] text-slate-400">{t.nearestZoneLabel}</div>
-                      <div className="font-bold text-white">{aiState.distanceToNearestZonePips.toFixed(1)} pip</div>
+                      <div className="font-bold text-white">{zoneDistance(aiState.nearestZone).toFixed(1)} pip</div>
                     </div>
                     <button
                       type="button"
                       onClick={() =>
-                        setSelectedSignal({
-                          id: `LIVE-${Math.floor(aiState.m15CloseTime / 60000) % 9000 + 1000}`,
+                        setSelectedSignal(active ? {...active, outcome:'Open', pips:0} : {
+                          id: `DEMO-${Math.floor(aiState.m15CloseTime / 60000) % 9000 + 1000}`,
                           direction: aiState.status as SignalDirection,
                           timestampMs: aiState.m15CloseTime || Date.now(),
                           entryPrice: snapshot.lastPrice,
                           zoneLabel: aiState.nearestZone?.type ?? (aiState.status === 'BUY' ? 'SnR Support' : 'SnR Resistance'),
                           structureLabel: aiState.status === 'BUY' ? 'BOS' : 'CHoCH',
                           confluenceScore: aiState.confluenceScore,
-                          outcome: 'TP1',
+                          outcome: 'Open',
                           pips: 0,
                           session: killzoneInfo.activeWindow ? killzoneInfo.activeWindow.name : 'Off-Session',
                         })
@@ -4614,7 +3347,7 @@ export default function App() {
                     <div className="text-sm sm:text-base font-bold text-white">
                       {lang === 'en' ? 'Waiting for price to reach a zone' : 'Menunggu harga mencapai zon aktif'}
                     </div>
-                    <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
+                    <p className="text-sm sm:text-xs text-slate-400 mt-1 max-w-md mx-auto">
                       {lang === 'en'
                         ? 'The engine checks support & resistance zones continuously. A signal triggers on M15 close the moment a setup forms.'
                         : 'Enjin menyemak zon sokongan & rintangan secara berterusan. Isyarat dijana pada penutupan M15 sebaik sahaja setup terbentuk.'}
@@ -4645,14 +3378,14 @@ export default function App() {
                       {t.scoreLabel}: <strong className="text-[#00E676]">{aiState.confluenceScore}</strong>/{config.confluenceThreshold}
                     </span>
                     <span className="px-2.5 py-1 rounded-full bg-[#0D131B] border border-[#1E293B] text-slate-300">
-                      {t.nearestZoneLabel}: <strong className="text-white">{aiState.distanceToNearestZonePips.toFixed(1)} pip</strong>
+                      {t.nearestZoneLabel}: <strong className="text-white">{zoneDistance(aiState.nearestZone).toFixed(1)} pip</strong>
                     </span>
                   </div>
                 </div>
               )}
 
               {/* ZONES BEING WATCHED (Nearest Active H1 SnR / RBS / SBR Zones) */}
-              <div className="rounded-xl bg-[#080B0F] border border-[#18202B] p-3.5 space-y-2.5">
+              <div className="rounded-xl bg-[#080B0F] border border-[#18202B] p-2.5 sm:p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
                     {lang === 'en' ? 'ZONES BEING WATCHED' : 'ZON DIPANTAU'}
@@ -4666,7 +3399,7 @@ export default function App() {
                     .filter((z) => z.active)
                     .map((z) => ({
                       zone: z,
-                      distPips: Math.abs(snapshot.lastPrice - z.midpoint) / config.usdPerPip,
+                      distPips: zoneDistance(z),
                     }))
                     .sort((a, b) => a.distPips - b.distPips)
                     .slice(0, 4)
@@ -4681,9 +3414,9 @@ export default function App() {
                       return (
                         <div
                           key={zone.id}
-                          className="py-2 first:pt-0.5 last:pb-0.5 flex items-center justify-between gap-3"
+                          className="aurix-zone py-2.5 sm:py-2 first:pt-0.5 last:pb-0.5 flex items-center justify-between gap-3"
                         >
-                          <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider shrink-0 border ${
                                 isBuyZone
@@ -4693,7 +3426,7 @@ export default function App() {
                             >
                               {zone.side}
                             </span>
-                            <span className="text-xs font-medium text-slate-300 truncate">
+                            <span className="text-[13px] sm:text-xs font-medium text-slate-300">
                               {zoneTypeText}
                             </span>
                             {idx === 0 && (
@@ -4710,7 +3443,7 @@ export default function App() {
                             >
                               {zone.priceLow.toFixed(2)} - {zone.priceHigh.toFixed(2)}
                             </div>
-                            <div className="text-[10px] text-slate-500">
+                            <div className="text-xs text-slate-400 sm:text-[10px] sm:text-slate-500">
                               {distPips.toFixed(1)} {lang === 'en' ? 'pips away' : 'pip lagi'}
                             </div>
                           </div>
@@ -4721,13 +3454,13 @@ export default function App() {
               </div>
 
               {/* Compact 4-Card KPI Strip (Win Rate, Total Signals, Net Pips, Risk / Target) */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <div className="aurix-metrics grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
                 <div className="bg-[#080B0F] border border-[#18202B] rounded-xl p-3">
                   <div className="text-[10.5px] uppercase tracking-wider text-slate-400 font-semibold">
                     Win Rate
                   </div>
                   <div className="text-xl sm:text-2xl font-black font-mono text-[#00E676] mt-0.5">
-                    {allTimeStats.winRate.toFixed(1)}%
+                    {allTimeStats.totalSignals ? allTimeStats.winRate.toFixed(1) + '%' : '—'}
                   </div>
                   <div className="text-[10.5px] text-slate-500 mt-0.5">{t.winRateSub}</div>
                 </div>
@@ -4741,7 +3474,7 @@ export default function App() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setActiveTab('history')}
+                    onClick={() => handleSelectSidebarTab('history')}
                     className="text-[10.5px] text-[#00E676] hover:underline mt-0.5 cursor-pointer"
                   >
                     {t.viewHistoryCta} →
@@ -4757,7 +3490,7 @@ export default function App() {
                       allTimeStats.netPips >= 0 ? 'text-[#00E676]' : 'text-rose-400'
                     }`}
                   >
-                    {allTimeStats.netPips >= 0 ? '+' : ''}
+                    {allTimeStats.netPips > 0 ? '+' : ''}
                     {allTimeStats.netPips.toFixed(1)}
                   </div>
                   <div className="text-[10.5px] text-slate-500 mt-0.5">{t.netPipsSub}</div>
@@ -4769,7 +3502,7 @@ export default function App() {
                   </div>
                   <div className="text-xl sm:text-2xl font-black font-mono text-rose-400 mt-0.5">
                     {tradeLevels.slPips} <span className="text-slate-500">/</span>{' '}
-                    <span className="text-[#00E676]">{tradeLevels.tp3Pips}</span>
+                    <span className="text-[#00E676]">{tradeLevels.tp1Pips}</span>
                   </div>
                   <div className="text-[10.5px] text-slate-500 mt-0.5">{t.riskTargetSub}</div>
                 </div>
@@ -4790,7 +3523,7 @@ export default function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
-              <div className="grid grid-cols-5 gap-1.5 flex-1 sm:flex-none">
+              <div className="grid grid-cols-5 gap-1 sm:gap-1.5 max-sm:w-full sm:flex-none">
                 {mtfTrends.map((tr) => {
                   const isBull = tr.status === 'BULL';
                   const isBear = tr.status === 'BEAR';
@@ -4802,7 +3535,7 @@ export default function App() {
                       onClick={() =>
                         setSelectedMtfDetail((prev) => (prev === tr.timeframe ? null : tr.timeframe))
                       }
-                      className={`flex items-center justify-center sm:justify-between gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg border text-xs font-mono transition-all cursor-pointer ${
+                      className={`flex flex-col sm:flex-row items-center justify-center sm:justify-between gap-0.5 sm:gap-1.5 px-0 sm:px-3 py-1.5 rounded-lg border text-xs font-mono transition-all cursor-pointer ${
                         isSelected
                           ? 'ring-1 ring-[#00E676] bg-[#101922] border-[#00E676]/70'
                           : isBull
@@ -4820,7 +3553,7 @@ export default function App() {
                       >
                         {isBull && <TrendingUp className="w-3 h-3 hidden sm:inline" />}
                         {isBear && <TrendingDown className="w-3 h-3 hidden sm:inline" />}
-                        {tr.timeframe === 'M15' && <Zap className="w-3 h-3 text-amber-300" />}{tr.status}
+                        {tr.timeframe === 'M15' && <Zap className="w-3 h-3 text-amber-300 hidden sm:inline" />}{tr.status}
                       </span>
                     </button>
                   );
@@ -4860,7 +3593,7 @@ export default function App() {
               </span>
               <span className="text-slate-200">{aiState.alignmentHeadline}</span>
             </div>
-            <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400">
+            <div className="flex flex-wrap items-center gap-2 text-xs sm:text-[11px] font-mono text-slate-400">
               <span>
                 S <strong className="text-blue-300">{mtfTrends[1]?.nearestS?.toFixed(2) ?? '--'}</strong>
               </span>
@@ -4950,8 +3683,8 @@ export default function App() {
               zones={h1Zones}
               nearestBuyZone={aiState.nearestBuyZone}
               nearestSellZone={aiState.nearestSellZone}
-              distanceToBuyZonePips={aiState.distanceToBuyZonePips}
-              distanceToSellZonePips={aiState.distanceToSellZonePips}
+              distanceToBuyZonePips={zoneDistance(aiState.nearestBuyZone)}
+              distanceToSellZonePips={zoneDistance(aiState.nearestSellZone)}
               structures={chartStructures}
               breakouts={chartBreakouts}
               entryMarkers={entryMarkers}
@@ -4993,7 +3726,7 @@ export default function App() {
                   return (
                     <div
                       key={z.id}
-                      className="px-3 py-2.5 bg-[#080B0F] hover:bg-[#0F151E] flex items-center justify-between gap-3 transition-colors"
+                      className="aurix-zone px-3 py-2.5 bg-[#080B0F] hover:bg-[#0F151E] flex items-center justify-between gap-3 transition-colors"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span
@@ -5006,10 +3739,10 @@ export default function App() {
                           {z.side}
                         </span>
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold text-white truncate">
+                          <div className="text-[13px] sm:text-xs font-semibold text-white">
                             {formatZoneBadgeLabel(z)}
                           </div>
-                          <div className="text-[10.5px] text-slate-500">
+                          <div className="text-xs text-slate-400 sm:text-[10.5px] sm:text-slate-500">
                             {z.source} · {z.touches} {t.touchesWord}
                           </div>
                         </div>
@@ -5065,7 +3798,7 @@ export default function App() {
                 </div>
 
                 <div className="rounded-lg p-3 bg-[#080B0F] border border-[#1B2430] flex flex-col justify-center">
-                  <div className="flex items-baseline justify-between">
+                  <div className="flex max-sm:flex-wrap items-baseline justify-between">
                     <span className="text-[10px] uppercase tracking-wider text-slate-400">
                       {t.confluenceScore}
                     </span>
@@ -5114,7 +3847,7 @@ export default function App() {
                   min={40}
                   max={90}
                   step={5}
-                  value={config.confluenceThreshold}
+                  disabled={!!live} value={config.confluenceThreshold}
                   onChange={(e) =>
                     setConfig((prev) => ({ ...prev, confluenceThreshold: Number(e.target.value) }))
                   }
@@ -5126,13 +3859,13 @@ export default function App() {
                 {aiState.biasSummary}
               </div>
 
-              <div className="flex items-center justify-between bg-[#080B0F] border border-[#1B2430] rounded-lg px-3 py-2.5 text-xs">
+              <div className="flex max-sm:flex-wrap max-sm:gap-1 items-center justify-between bg-[#080B0F] border border-[#1B2430] rounded-lg px-3 py-2.5 text-xs">
                 <span className="text-slate-400">{t.nearestActiveZone}</span>
                 <div className="text-right">
                   <div className="font-mono font-bold text-white">
-                    {aiState.distanceToNearestZonePips === 0
+                    {zoneDistance(aiState.nearestZone) === 0
                       ? '0.0 pip (Dalam Zon)'
-                      : `${aiState.distanceToNearestZonePips.toFixed(1)} pip`}
+                      : `${zoneDistance(aiState.nearestZone).toFixed(1)} pip`}
                   </div>
                   {aiState.nearestZone && (
                     <div
@@ -5166,7 +3899,7 @@ export default function App() {
                       </div>
                     </div>
                     <span className="font-mono text-slate-300 shrink-0 ml-2">
-                      {f.points}/{f.maxPoints}
+                      {f.maxPoints > 0 ? `${f.points}/${f.maxPoints}` : f.passed ? 'INFO' : '—'}
                     </span>
                   </div>
                 ))}
@@ -5175,7 +3908,7 @@ export default function App() {
 
             {/* PANEL 2: TRADE LEVELS (Strictly Separate from Confluence Score) */}
             <div className="bg-[#0B0F14] border border-[#1B2430] rounded-xl p-4 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap gap-1.5 items-center justify-between">
                 <div className="flex items-center gap-2">
                   <Target className="w-4 h-4 text-[#00E676]" />
                   <h2 className="text-sm font-bold uppercase tracking-wider text-white">
@@ -5330,7 +4063,7 @@ export default function App() {
 
         {/* TAB 2: PERFORMANCE METRICS & CARD-ROW SIGNAL HISTORY */}
         {activeTab === 'history' && (
-        <section className="bg-[#0B0F14] border border-[#1B2430] rounded-xl p-4 sm:p-5 space-y-4">
+        <section className="aurix-history bg-[#0B0F14] border border-[#1B2430] rounded-xl p-3 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <BarChart3 className="w-4 h-4 text-[#00E676]" />
@@ -5342,8 +4075,8 @@ export default function App() {
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center bg-[#080B0F] border border-[#1B2430] rounded-lg p-1 gap-1">
+            <div className="flex flex-wrap max-sm:w-full items-center gap-2">
+              <div className="aurix-filter inline-flex items-center bg-[#080B0F] border border-[#1B2430] rounded-lg p-1 gap-1">
                 {(['Hari', 'Minggu', 'Bulan', 'Semua'] as HistoryPeriodFilter[]).map((p) => {
                   const active = periodFilter === p;
                   return (
@@ -5363,7 +4096,7 @@ export default function App() {
                 })}
               </div>
 
-              <div className="inline-flex items-center bg-[#080B0F] border border-[#1B2430] rounded-lg p-1 gap-1">
+              <div className="aurix-filter inline-flex items-center bg-[#080B0F] border border-[#1B2430] rounded-lg p-1 gap-1">
                 <Filter className="w-3.5 h-3.5 text-slate-500 ml-1.5 mr-0.5" />
                 {(['Semua', 'BUY', 'SELL'] as const).map((dir) => (
                   <button
@@ -5388,11 +4121,11 @@ export default function App() {
           </div>
 
           {/* KPI Summary Row */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <div className="aurix-metrics grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5">
             <div className="bg-[#080B0F] border border-[#1B2430] rounded-lg p-3">
               <div className="text-[11px] text-slate-400">Win Rate</div>
               <div className="text-xl font-black font-mono text-[#00E676] mt-0.5">
-                {perfStats.winRate.toFixed(1)}%
+                {perfStats.totalSignals ? perfStats.winRate.toFixed(1) + '%' : '—'}
               </div>
             </div>
 
@@ -5410,7 +4143,7 @@ export default function App() {
                   perfStats.netPips >= 0 ? 'text-[#00E676]' : 'text-rose-400'
                 }`}
               >
-                {perfStats.netPips >= 0 ? '+' : ''}
+                {perfStats.netPips > 0 ? '+' : ''}
                 {perfStats.netPips.toFixed(1)}
               </div>
             </div>
@@ -5455,7 +4188,7 @@ export default function App() {
           {/* Card-Row Signal History (Clean mobile & desktop list with A+/A/B grade badges) */}
           <div className="space-y-2">
             {displayedSignals.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-500 bg-[#080B0F] border border-[#18202B] rounded-lg">
+              <div className="py-8 px-3 text-center text-sm sm:text-xs text-slate-400 bg-[#080B0F] border border-[#18202B] rounded-lg">
                 {t.noSignalsFound}
               </div>
             ) : (
@@ -5470,10 +4203,10 @@ export default function App() {
                     key={sig.id}
                     type="button"
                     onClick={() => setSelectedSignal(sig)}
-                    className="w-full text-left bg-[#080B0F] hover:bg-[#0E141D] border border-[#18202B] hover:border-[#00E676]/45 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors cursor-pointer group"
+                    className="aurix-record w-full text-left bg-[#080B0F] hover:bg-[#0E141D] border border-[#18202B] hover:border-[#00E676]/45 rounded-xl px-2.5 sm:px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors cursor-pointer group"
                   >
                     {/* Left: BUY/SELL Square Badge + Details */}
-                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex items-start sm:items-center gap-2 sm:gap-3 min-w-0">
                       <div
                         className={`w-11 h-11 rounded-lg flex items-center justify-center font-black text-xs shrink-0 border ${
                           isBuy
@@ -5507,8 +4240,8 @@ export default function App() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
-                          <span className="font-mono">{formatMytShort(sig.timestampMs)} MYT</span>
-                          <span>·</span>
+                          <span className="font-mono">{formatMytShort(sig.closedAtMs ?? sig.timestampMs)} MYT</span>
+                          <span className="hidden sm:inline">·</span>
                           <span className="text-slate-300">
                             {sig.zoneLabel} ({sig.structureLabel})
                           </span>
@@ -5761,7 +4494,7 @@ export default function App() {
         {/* SECTION 2: PERFORMANCE (OVERALL PERFORMANCE) */}
         {activeTab === 'performance' && (
           <div className="space-y-4">
-            <section className="bg-[#0B0F14] border border-[#1B2430] rounded-xl p-4 sm:p-6 space-y-5">
+            <section className="aurix-performance bg-[#0B0F14] border border-[#1B2430] rounded-xl p-3 sm:p-6 space-y-4 sm:space-y-5">
               {/* Header + Period Filter Pills */}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
@@ -5771,7 +4504,7 @@ export default function App() {
                   </h2>
                 </div>
 
-                <div className="inline-flex items-center bg-[#080B0F] border border-[#1B2430] rounded-full p-1 gap-1">
+                <div className="aurix-filter inline-flex items-center bg-[#080B0F] border border-[#1B2430] rounded-full p-1 gap-1">
                   {(['Hari', 'Minggu', 'Bulan', 'Semua'] as HistoryPeriodFilter[]).map((pKey) => {
                     const active = periodFilter === pKey;
                     return (
@@ -5793,7 +4526,7 @@ export default function App() {
               </div>
 
               {/* Donut Win Rate Ring + TP Hits / Break-Even / Stop Loss Breakdown */}
-              <div className="flex flex-col sm:flex-row items-center gap-6 bg-[#080B0F] border border-[#18202B] rounded-xl p-4 sm:p-5">
+              <div className="flex flex-col min-[420px]:flex-row items-center gap-4 sm:gap-6 bg-[#080B0F] border border-[#18202B] rounded-xl p-3 sm:p-5">
                 {(() => {
                   const r = 46;
                   const circ = 2 * Math.PI * r;
@@ -5824,7 +4557,7 @@ export default function App() {
                       </svg>
                       <div className="absolute inset-0 flex flex-col items-center justify-center">
                         <span className="text-xl font-black font-mono text-white">
-                          {perfStats.winRate.toFixed(0)}%
+                          {perfStats.totalSignals ? perfStats.winRate.toFixed(0) + '%' : '—'}
                         </span>
                         <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
                           WIN RATE
@@ -5834,7 +4567,7 @@ export default function App() {
                   );
                 })()}
 
-                <div className="flex-1 w-full space-y-2.5 text-xs">
+                <div className="flex-1 w-full space-y-2.5 text-[13px] sm:text-xs">
                   <div className="flex items-center justify-between border-b border-[#141C26] pb-2">
                     <span className="inline-flex items-center gap-2 text-slate-200 font-medium">
                       <span className="w-2.5 h-2.5 rounded-full bg-[#00E676]" />
@@ -6041,7 +4774,7 @@ export default function App() {
                     WIN RATE
                   </div>
                   <div className="text-2xl font-black font-mono text-[#00E676] mt-1">
-                    {perfStats.winRate.toFixed(1)}%
+                    {perfStats.totalSignals ? perfStats.winRate.toFixed(1) + '%' : '—'}
                   </div>
                 </div>
                 <div className="bg-[#080B0F] border border-[#1B2430] rounded-xl p-4 text-center">
@@ -6053,7 +4786,7 @@ export default function App() {
                       perfStats.netPips >= 0 ? 'text-[#00E676]' : 'text-rose-400'
                     }`}
                   >
-                    {perfStats.netPips >= 0 ? '+' : ''}
+                    {perfStats.netPips > 0 ? '+' : ''}
                     {perfStats.netPips.toFixed(1)}
                   </div>
                 </div>
@@ -6063,222 +4796,36 @@ export default function App() {
           </div>
         )}
 
-        {/* SECTION 4: NEWS (HIGH-IMPACT USD NEWS · MYT) */}
         {activeTab === 'news' && (
-            <section className="bg-[#0B0F14] border border-[#1B2430] rounded-xl p-4 sm:p-5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Calendar className="w-4 h-4 text-[#00E676]" />
-                  <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-white">
-                    HIGH-IMPACT USD NEWS · MYT
-                  </h3>
-                </div>
-                <span className="text-[10.5px] font-mono text-slate-500">
-                  {lang === 'en' ? 'Reference Macro Schedule' : 'Jadual Makro Rujukan'}
-                </span>
-              </div>
-
-              <div className="divide-y divide-[#151D27] border border-[#18202B] rounded-xl overflow-hidden">
-                {highImpactUsdNews.map((item) => {
-                  const active = item.id === selectedNewsItem.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setSelectedNewsId(item.id)}
-                      className={`w-full text-left px-3.5 py-3 flex flex-wrap items-center justify-between gap-2 transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-[#101824] border-l-2 border-l-[#00E676]'
-                          : 'bg-[#080B0F] hover:bg-[#0F151E]'
-                      }`}
-                    >
-                      <div className="flex items-start gap-2.5">
-                        <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase bg-red-600/20 text-red-400 border border-red-500/40 shrink-0 mt-0.5">
-                          HIGH
-                        </span>
-                        <div>
-                          <div className="text-xs sm:text-sm font-bold text-white">{item.title}</div>
-                          <div className="text-[11px] font-mono text-slate-400 mt-0.5">
-                            Prev: <span className="text-slate-200">{item.prev}</span> · Est:{' '}
-                            <span className="text-[#00E676]">{item.est}</span>
-                          </div>
-                        </div>
-                      </div>
-                      <span className="text-[11px] font-mono text-slate-400">{item.timeMyt}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-
+          <section className="bg-[#0B0F14] border border-[#1B2430] rounded-xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2"><Calendar className="w-4 h-4 text-[#00E676]" /><h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-white">KALENDAR EKONOMI AS · WAKTU MYT</h3></div>
+              <span className="text-[10.5px] font-mono text-slate-500">{book?.news?.source ?? 'Sumber belum disambungkan'}</span>
+            </div>
+            {book?.news?.updatedAtMs ? <p className="text-[11px] text-slate-500">Dikemas kini: {formatMytShort(book.news.updatedAtMs)} MYT · Masa acara ditukar daripada UTC.</p> : null}
+            {highImpactUsdNews.length ? <div className="divide-y divide-[#151D27] border border-[#18202B] rounded-xl overflow-hidden">
+              {highImpactUsdNews.map((item) => (
+                <button key={item.id} type="button" onClick={() => setSelectedNewsId(item.id)} className={'w-full text-left px-3.5 py-3 flex flex-wrap items-center justify-between gap-2 transition-colors ' + (item.id === selectedNewsItem?.id ? 'bg-[#101824] border-l-2 border-l-[#00E676]' : 'bg-[#080B0F]')}>
+                  <div><div className="text-xs sm:text-sm font-bold text-white">{item.title}</div><div className="text-[11px] text-slate-400 mt-0.5">Sebelum {item.previous ?? '—'} · Ramalan {item.estimate ?? '—'} · Sebenar {item.actual ?? '—'} {item.unit ?? ''}</div></div>
+                  <span className="text-[11px] font-mono text-slate-400">{formatMytShort(Date.parse(item.dateUtc))} MYT · {item.impact}</span>
+                </button>
+              ))}
+            </div> : <p className="rounded-lg bg-[#080B0F] p-4 text-sm text-slate-300">{book?.news?.unavailable === 'provider_not_configured' ? 'Sumber kalendar belum dipasang. News AI tidak akan memaparkan angka rekaan.' : 'Data kalendar belum tersedia. Cuba semula apabila sambungan dipulihkan.'}</p>}
+            <p className="text-[11px] text-slate-500">Sumber: <a href="https://site.financialmodelingprep.com/developer/docs/stable/economics-calendar" target="_blank" rel="noreferrer" className="text-slate-300 underline">Financial Modeling Prep</a>. Ini kalendar keluaran ekonomi, bukan suapan artikel berita.</p>
+          </section>
         )}
 
-        {/* SECTION 5: NEWS AI (NEWS OUTLOOK SCENARIOS) */}
         {activeTab === 'news-ai' && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center gap-1.5 bg-[#0B0F14] border border-[#1B2430] rounded-xl p-2">
-                {highImpactUsdNews.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setSelectedNewsId(item.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold font-mono transition-colors cursor-pointer ${
-                      selectedNewsItem.id === item.id
-                        ? 'bg-[#00E676] text-[#05070A]'
-                        : 'bg-[#080B0F] text-slate-300 hover:text-white border border-[#1B2430]'
-                    }`}
-                  >
-                    {item.tag} · {item.title}
-                  </button>
-                ))}
-              </div>
-            {/* NEWS OUTLOOK CARD (Dynamic Scenarios from Nearest H1 SELL/BUY Zones + H1 EMA50) */}
-            {(() => {
-              const sellRange = aiState.nearestSellZone
-                ? `${aiState.nearestSellZone.priceLow.toFixed(2)}–${aiState.nearestSellZone.priceHigh.toFixed(2)}`
-                : `${(snapshot.lastPrice + 10).toFixed(2)}–${(snapshot.lastPrice + 13).toFixed(2)}`;
-              const buyRange = aiState.nearestBuyZone
-                ? `${aiState.nearestBuyZone.priceLow.toFixed(2)}–${aiState.nearestBuyZone.priceHigh.toFixed(2)}`
-                : `${(snapshot.lastPrice - 13).toFixed(2)}–${(snapshot.lastPrice - 10).toFixed(2)}`;
-              const h1TrendObj = mtfTrends.find((x) => x.timeframe === 'H1');
-              const aboveH1Ema50 = h1TrendObj ? snapshot.lastPrice >= h1TrendObj.ema50 : false;
-              const isBuyOutlook = selectedNewsItem.preReleaseBias === 'BUY';
-
-              return (
-                <section className="bg-[#0B0F14] border border-[#1B2430] rounded-xl p-4 sm:p-5 space-y-4">
-                  <div className="flex items-center gap-2">
-                    <Clock className="w-4 h-4 text-[#00E676]" />
-                    <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-white">
-                      {lang === 'en' ? 'NEWS OUTLOOK' : 'TINJAUAN BERITA (NEWS OUTLOOK)'}
-                    </h3>
-                  </div>
-
-                  <div
-                    className={`rounded-xl bg-[#080B0F] border border-[#1B2430] border-l-4 ${
-                      isBuyOutlook ? 'border-l-blue-500' : 'border-l-red-500'
-                    } p-4 space-y-4`}
-                  >
-                    {/* Header Row */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-3">
-                        <span className="px-3 py-1.5 rounded-lg bg-[#121926] border border-[#243142] text-xs font-black font-mono text-white">
-                          {selectedNewsItem.tag}
-                        </span>
-                        <div>
-                          <div className="text-sm font-bold text-white">
-                            {lang === 'en' ? selectedNewsItem.categoryEn : selectedNewsItem.categoryBm}
-                          </div>
-                          <div className="text-[11px] font-mono text-slate-400">
-                            {selectedNewsItem.timeMyt}
-                          </div>
-                        </div>
-                      </div>
-                      <span
-                        className={`px-2.5 py-0.5 rounded text-[10px] font-bold uppercase font-mono border ${
-                          selectedNewsItem.status === 'DONE'
-                            ? 'bg-slate-800/80 text-slate-300 border-slate-700'
-                            : 'bg-[#00E676]/15 text-[#00E676] border-[#00E676]/40'
-                        }`}
-                      >
-                        {selectedNewsItem.status}
-                      </span>
-                    </div>
-
-                    {/* Prev / Est / Act Table Row */}
-                    <div className="grid grid-cols-12 items-center gap-2 text-xs border-y border-[#151D27] py-2.5">
-                      <div className="col-span-6 text-slate-200 font-medium">
-                        {selectedNewsItem.title}
-                      </div>
-                      <div className="col-span-2 text-right font-mono">
-                        <div className="text-[9.5px] text-slate-500">PREV</div>
-                        <div className="text-slate-200 font-semibold">{selectedNewsItem.prev}</div>
-                      </div>
-                      <div className="col-span-2 text-right font-mono">
-                        <div className="text-[9.5px] text-slate-500">EST</div>
-                        <div className="text-[#00E676] font-semibold">{selectedNewsItem.est}</div>
-                      </div>
-                      <div className="col-span-2 text-right font-mono">
-                        <div className="text-[9.5px] text-slate-500">ACT</div>
-                        <div className="text-slate-400 font-semibold">{selectedNewsItem.act}</div>
-                      </div>
-                    </div>
-
-                    {/* Pre-release Bias Bar */}
-                    <div className="flex flex-wrap items-center gap-3">
-                      <span
-                        className={`px-3 py-1 rounded-full text-[11px] font-black font-mono border shrink-0 ${
-                          isBuyOutlook
-                            ? 'bg-blue-600/20 border-blue-500/50 text-blue-300'
-                            : 'bg-red-600/20 border-red-500/50 text-red-300'
-                        }`}
-                      >
-                        {isBuyOutlook ? '▲ XAUUSD BUY' : '▼ XAUUSD SELL'}
-                      </span>
-                      <div className="flex-1 min-w-[140px] h-2 rounded-full bg-[#141C26] overflow-hidden">
-                        <div
-                          className={`h-full rounded-full ${
-                            isBuyOutlook ? 'bg-blue-500' : 'bg-red-500'
-                          }`}
-                          style={{ width: `${selectedNewsItem.preReleasePct}%` }}
-                        />
-                      </div>
-                      <span className="text-[11px] font-mono text-slate-400 shrink-0">
-                        {selectedNewsItem.preReleasePct}%{' '}
-                        {lang === 'en' ? 'before release' : 'sebelum keluaran'}
-                      </span>
-                    </div>
-
-                    {/* Actionable Scenarios wired to Live Nearest SELL & BUY Zones */}
-                    <div className="space-y-2.5">
-                      <div className="rounded-lg bg-[#05070A] border border-red-500/25 px-3.5 py-2.5 space-y-1">
-                        <div className="text-xs font-bold">
-                          <span className="text-red-400">Actual &gt; Forecast</span>{' '}
-                          <span className="text-slate-400 font-normal">
-                            {lang === 'en' ? 'USD up, gold down' : 'USD naik, emas turun'}
-                          </span>
-                        </div>
-                        <div className="text-xs text-slate-200 font-mono">
-                          {lang === 'en'
-                            ? `Sell a retest of ${sellRange}, or a break below ${buyRange}`
-                            : `Jual (SELL) pada retest ${sellRange}, atau pecahan di bawah ${buyRange}`}
-                        </div>
-                      </div>
-
-                      <div className="rounded-lg bg-[#05070A] border border-blue-500/25 px-3.5 py-2.5 space-y-1">
-                        <div className="text-xs font-bold">
-                          <span className="text-blue-400">Actual &lt; Forecast</span>{' '}
-                          <span className="text-slate-400 font-normal">
-                            {lang === 'en' ? 'USD down, gold up' : 'USD turun, emas naik'}
-                          </span>
-                        </div>
-                        <div className="text-xs text-slate-200 font-mono">
-                          {lang === 'en'
-                            ? `Buy a retest of ${buyRange}, or a break above ${sellRange}`
-                            : `Beli (BUY) pada retest ${buyRange}, atau pecahan di atas ${sellRange}`}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Dynamic Gold Trend Context */}
-                    <p className="text-xs text-slate-300 leading-relaxed">
-                      {lang === 'en' ? selectedNewsItem.forecastNoteEn : selectedNewsItem.forecastNoteBm}{' '}
-                      {lang === 'en'
-                        ? `Gold is currently trading ${aboveH1Ema50 ? 'above' : 'below'} the H1 50 EMA (${h1TrendObj?.ema50?.toFixed(2) ?? '--'}) and is ${dailyDeltaPct >= 0 ? 'up' : 'down'} ${Math.abs(dailyDeltaPct).toFixed(2)}% on the day. Wait for the first 5-minute candle after the release to close before entering.`
-                        : `Emas kini didagangkan ${aboveH1Ema50 ? 'di atas' : 'di bawah'} H1 EMA50 (${h1TrendObj?.ema50?.toFixed(2) ?? '--'}) dan ${dailyDeltaPct >= 0 ? 'naik' : 'turun'} ${Math.abs(dailyDeltaPct).toFixed(2)}% hari ini. Tunggu penutupan lilin M5 pertama selepas keluaran berita sebelum masuk posisi.`}
-                    </p>
-                  </div>
-
-                  <p className="text-center text-[11px] text-slate-500">
-                    {lang === 'en'
-                      ? 'Based on market forecasts and the live gold trend. Not financial advice.'
-                      : 'Berdasarkan ramalan pasaran dan trend emas semasa. Bukan nasihat kewangan.'}
-                  </p>
-                </section>
-              );
-            })()}
-          </div>
+          <section className="bg-[#0B0F14] border border-[#1B2430] rounded-xl p-4 sm:p-5 space-y-4">
+            <div className="flex items-center gap-2"><Clock className="w-4 h-4 text-[#00E676]" /><h3 className="text-sm font-bold uppercase tracking-wider text-white">KONTEKS FUNDAMENTAL & TEKNIKAL</h3></div>
+            <p className="text-sm text-slate-300">{lang === 'en' ? 'Economic releases are shown from the connected source. They stay separate from the technical signal score until their impact model has been checked against recorded results.' : 'Keluaran ekonomi dipaparkan daripada sumber yang disambungkan. Berita kekal berasingan daripada skor teknikal sehingga model impaknya disemak menggunakan rekod keputusan sebenar.'}</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-lg border border-[#1B2430] bg-[#080B0F] p-3"><div className="text-[11px] uppercase tracking-wide text-slate-500">{lang === 'en' ? 'Technical engine' : 'Enjin teknikal'}</div><div className="mt-1 font-bold text-white">{aiState.status} · {aiState.confluenceScore}/100</div><p className="mt-1 text-xs text-slate-400">{aiState.biasSummary}</p></div>
+              <div className="rounded-lg border border-[#1B2430] bg-[#080B0F] p-3"><div className="text-[11px] uppercase tracking-wide text-slate-500">{lang === 'en' ? 'Fundamental context' : 'Konteks fundamental'}</div><div className="mt-1 font-bold text-white">{selectedNewsItem?.title ?? (book?.news?.unavailable ? (lang === 'en' ? 'Economic calendar unavailable' : 'Kalendar ekonomi belum tersedia') : (lang === 'en' ? 'No high or medium impact USD release' : 'Tiada keluaran USD berimpak tinggi atau sederhana'))}</div><p className="mt-1 text-xs text-slate-400">{selectedNewsItem ? 'Sebelum ' + (selectedNewsItem.previous ?? '—') + ' · Ramalan ' + (selectedNewsItem.estimate ?? '—') + ' · Sebenar ' + (selectedNewsItem.actual ?? '—') + ' ' + (selectedNewsItem.unit ?? '') : (book?.news?.unavailable === 'provider_not_configured' ? 'Sumber berita belum disambungkan; tiada bias fundamental dipaparkan.' : 'Maklumat keluaran tiada buat masa ini.')}</p></div>
+            </div>
+            <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 p-3 text-xs text-amber-100">{lang === 'en' ? 'News is shown as sourced data; it does not generate BUY/SELL by itself. Candle patterns provide technical context and use closed M15 candles only.' : 'Berita dipaparkan sebagai data bersumber; ia tidak menjana BUY/SELL dengan sendirinya. Pola candlestick memberi konteks teknikal dan hanya menggunakan lilin M15 yang sudah tutup.'}</div>
+          </section>
         )}
-
         {/* TAB 5: PERSONAL P&L CALENDAR */}
         {activeTab === 'pnl' && (
           <section className="bg-[#0B0F14] border border-[#1B2430] rounded-xl p-4 sm:p-6 space-y-5">
@@ -6300,7 +4847,7 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleImportSignalsToPnl}
+                  disabled={!live || !signalHistory.length} onClick={handleImportSignalsToPnl}
                   className="px-3 py-1.5 rounded-lg bg-[#121821] hover:bg-[#1B2430] border border-[#243142] text-xs font-semibold text-slate-200 cursor-pointer"
                 >
                   {lang === 'en' ? 'Sync from Signal History' : 'Isi daripada Sejarah Isyarat'}
@@ -6935,8 +5482,8 @@ export default function App() {
                         const zType = sz ? (sz.type === 'SBR' ? 'SBR · S→R' : `${sz.type} ×${sz.touches}`) : 'SBR · S→R';
                         const tp2 = entry - config.tp2Pips * config.usdPerPip;
                         dispatchAlert(
-                          'SELL',
-                          `GOLD SELL NOW [A+]`,
+                          'TEST',
+                          'UJIAN / TEST · AURIX',
                           `ZONE: ${zRange.replace('–', ' - ')}\nSL: ${sl.toFixed(2)}\nTP: ${tp2.toFixed(2)}\n${zType} (M15 Reject)`
                         );
                       }}
@@ -7284,11 +5831,11 @@ export default function App() {
                   </button>
                 </div>
                 <div className="flex items-center justify-between gap-3">
-                  <label className="text-slate-400">Pelarasan Offset Broker / Pepperstone (USD)</label>
+                  <label className="text-slate-400">{live ? (lang === 'en' ? 'Live settings are managed centrally' : 'Tetapan Live dikawal oleh pelayan') : 'Pelarasan Offset Broker (USD)'}</label>
                   <input
                     type="number"
                     step="0.10"
-                    value={config.brokerOffsetUsd}
+                    disabled={!!live} value={config.brokerOffsetUsd}
                     onChange={(e) => {
                       const val = parseFloat(e.target.value);
                       const clean = Number.isFinite(val) ? val : 0;
@@ -7312,7 +5859,7 @@ export default function App() {
                   min={10}
                   max={80}
                   step={5}
-                  value={config.zoneWidthPips}
+                  disabled={!!live} value={config.zoneWidthPips}
                   onChange={(e) =>
                     setConfig((prev) => ({ ...prev, zoneWidthPips: Number(e.target.value) }))
                   }
@@ -7332,12 +5879,12 @@ export default function App() {
                     USD {config.usdPerPip.toFixed(2)}
                   </span>
                 </div>
-                <div className="grid grid-cols-6 gap-1.5">
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                   {[0.01, 0.05, 0.1, 0.25, 0.5, 1.0].map((val) => (
                     <button
                       key={val}
                       type="button"
-                      onClick={() => setConfig((prev) => ({ ...prev, usdPerPip: val }))}
+                      disabled={!!live} onClick={() => setConfig((prev) => ({ ...prev, usdPerPip: val }))}
                       className={`py-1.5 rounded-md font-mono text-[11px] font-semibold border transition-colors cursor-pointer ${
                         config.usdPerPip === val
                           ? 'bg-[#00E676] text-[#05070A] border-[#00E676]'
@@ -7362,7 +5909,7 @@ export default function App() {
                   min={40}
                   max={90}
                   step={5}
-                  value={config.confluenceThreshold}
+                  disabled={!!live} value={config.confluenceThreshold}
                   onChange={(e) =>
                     setConfig((prev) => ({ ...prev, confluenceThreshold: Number(e.target.value) }))
                   }
@@ -7427,6 +5974,7 @@ export default function App() {
             <div className="px-4 py-3 border-t border-[#1B2430] flex items-center justify-between gap-2 bg-[#080B0F]">
               <button
                 type="button"
+                disabled={!!live} hidden={!!live}
                 onClick={handleResetDefaults}
                 className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-300 hover:text-white border border-[#1E293B] hover:bg-[#141C26] cursor-pointer"
               >
@@ -7448,29 +5996,22 @@ export default function App() {
       {selectedSignal && (() => {
         const sig = selectedSignal;
         const isBuy = sig.direction === 'BUY';
-        const isLivePreview = sig.id.startsWith('LIVE-');
+        const isLivePreview = sig.outcome === 'Open';
         const isWin = !isLivePreview && sig.pips > 0;
         const isLoss = !isLivePreview && sig.pips < 0;
         const numericDigits = sig.id.replace(/\D/g, '');
-        const displayNum = numericDigits
+        const displayNum = sig.id.startsWith('LIVE-') ? String(Math.floor(sig.timestampMs / 60000)) : numericDigits
           ? numericDigits.slice(-4)
           : String(1000 + (Math.abs(Math.round(sig.entryPrice * 100)) % 8999));
 
         const halfZone = (config.zoneWidthPips * config.usdPerPip) / 2;
-        const zoneLow = sig.entryPrice - halfZone;
-        const zoneHigh = sig.entryPrice + halfZone;
-        const slPrice = isBuy
-          ? sig.entryPrice - config.slPips * config.usdPerPip
-          : sig.entryPrice + config.slPips * config.usdPerPip;
-        const tp1Price = isBuy
-          ? sig.entryPrice + config.tp1Pips * config.usdPerPip
-          : sig.entryPrice - config.tp1Pips * config.usdPerPip;
-        const tp2Price = isBuy
-          ? sig.entryPrice + config.tp2Pips * config.usdPerPip
-          : sig.entryPrice - config.tp2Pips * config.usdPerPip;
-        const tp3Price = isBuy
-          ? sig.entryPrice + config.tp3Pips * config.usdPerPip
-          : sig.entryPrice - config.tp3Pips * config.usdPerPip;
+        const zoneLow = sig.zoneLow ?? sig.entryPrice - halfZone;
+        const zoneHigh = sig.zoneHigh ?? sig.entryPrice + halfZone;
+        const sign = isBuy ? 1 : -1;
+        const slPrice = sig.levels?.slPrice ?? sig.entryPrice - sign * config.slPips * config.usdPerPip;
+        const tp1Price = sig.levels?.tp1Price ?? sig.entryPrice + sign * config.tp1Pips * config.usdPerPip;
+        const tp2Price = sig.levels?.tp2Price ?? sig.entryPrice + sign * config.tp2Pips * config.usdPerPip;
+        const tp3Price = sig.levels?.tp3Price ?? sig.entryPrice + sign * config.tp3Pips * config.usdPerPip;
 
         const strategyName =
           sig.zoneLabel === 'RBS'
@@ -7487,7 +6028,7 @@ export default function App() {
               : { label: lang === 'en' ? 'High Risk' : 'Risiko Tinggi', cls: 'text-rose-400' };
 
         const statusInfo = isLivePreview
-          ? { label: lang === 'en' ? 'Active Live Setup' : 'Setup Aktif Semasa', cls: 'text-[#00E676]' }
+          ? { label: !live ? 'DEMO' : lang === 'en' ? 'Active Live Setup' : 'Setup Aktif Semasa', cls: 'text-[#00E676]' }
           : isWin
             ? {
                 label: `${lang === 'en' ? 'Win' : 'Menang'} (+${sig.pips.toFixed(1)} pips)`,
@@ -7504,7 +6045,7 @@ export default function App() {
                 };
 
         const issuedMyt = (() => {
-          const d = toMytDate(sig.timestampMs);
+          const d = toMytDate(sig.publishedAtMs ?? sig.timestampMs);
           const yyyy = d.getUTCFullYear();
           const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
           const dd = String(d.getUTCDate()).padStart(2, '0');
@@ -7529,30 +6070,30 @@ export default function App() {
 
         return (
           <div
-            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4"
             onClick={() => setSelectedSignal(null)}
           >
             <div
-              className="w-full max-w-md bg-[#0B0F14] border border-[#1E2B3A] rounded-2xl shadow-2xl overflow-hidden"
+              className="aurix-detail w-full max-w-md max-h-full overflow-y-auto overscroll-contain bg-[#0B0F14] border border-[#1E2B3A] rounded-2xl shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="px-5 pt-5 pb-4 space-y-4">
-                <div className="relative flex items-center justify-center">
-                  <h3 className="text-lg sm:text-xl font-black tracking-wide text-white font-mono">
+              <div className="px-3.5 pt-2.5 sm:px-5 sm:pt-5 pb-4 space-y-3 sm:space-y-4">
+                <div className="relative flex items-center justify-between sm:justify-center">
+                  <h3 className="text-base sm:text-xl font-black tracking-wide text-white font-mono wrap-anywhere">
                     {lang === 'en' ? 'SIGNAL DETAILS' : 'BUTIRAN ISYARAT'} #{displayNum}
                   </h3>
                   <button
                     type="button"
                     onClick={() => setSelectedSignal(null)}
                     aria-label="Close signal details"
-                    className="absolute right-0 p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-[#141C26] cursor-pointer"
+                    className="sm:absolute right-0 p-1.5 shrink-0 max-sm:size-10 grid place-items-center rounded-lg text-slate-400 hover:text-white hover:bg-[#141C26] cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
 
                 {/* Top Meta Lines */}
-                <div className="space-y-1.5 text-xs sm:text-sm">
+                <div className="space-y-1.5 text-sm">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-slate-400 font-medium">
                       {lang === 'en' ? 'Asset / Direction:' : 'Aset / Arah:'}
@@ -7580,6 +6121,7 @@ export default function App() {
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-slate-400 font-medium">Status:</span>
                     <span className={`font-bold ${statusInfo.cls}`}>{statusInfo.label}</span>
+                    {sig.closedAtMs && <span className="text-xs text-slate-300">· {formatMytShort(sig.closedAtMs)} MYT</span>}
                   </div>
                 </div>
 
@@ -7606,7 +6148,7 @@ export default function App() {
                 </div>
 
                 {/* Exact Entry / SL / TP Levels */}
-                <div className="space-y-1.5 text-xs sm:text-sm font-mono pt-0.5">
+                <div className="space-y-1.5 text-sm font-mono pt-0.5 max-sm:*:flex-wrap max-sm:*:gap-x-2">
                   <div className="flex items-center justify-between">
                     <span className="text-slate-400 font-sans">
                       {lang === 'en' ? 'Entry Price:' : 'Harga Entry:'}
@@ -7661,7 +6203,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setSelectedSignal(null)}
-                    className="px-8 py-2 rounded-xl bg-[#00E676] text-[#05070A] font-black text-xs sm:text-sm hover:brightness-110 transition-all cursor-pointer"
+                    className="px-8 py-2 max-sm:min-h-11 max-sm:w-full rounded-xl bg-[#00E676] text-[#05070A] font-black text-sm hover:brightness-110 transition-all cursor-pointer"
                   >
                     {lang === 'en' ? 'Close' : 'Tutup'}
                   </button>

@@ -1,1 +1,55 @@
 @import "tailwindcss";
+
+/* Let numbers align without squeezing long Malay labels into a narrow column. */
+.aurix-app .font-mono { font-variant-numeric: tabular-nums; }
+.aurix-app button:disabled { cursor: default; opacity: .65; }
+.aurix-app main { padding-bottom: calc(5rem + env(safe-area-inset-bottom)); }
+@media (max-width: 639px) {
+  .aurix-app, .aurix-admin { overflow-wrap: anywhere; }
+  .aurix-app :is(input,select,textarea), .aurix-admin :is(input,select,textarea) {
+    font-size: 16px;
+    max-width: 100%;
+  }
+  .aurix-actions { width: 100%; justify-content: space-between; }
+  .aurix-actions button { min-height: 38px; min-width: 38px; font-size: 13px; justify-content: center; }
+  .aurix-tools { display: flex; width: 100%; gap: .5rem; }
+  .aurix-tools button { min-height: 40px; min-width: 44px; }
+  .aurix-tools button svg { width: 17px; height: 17px; }
+  .aurix-tools button:last-child { flex: 1; }
+  .aurix-actions > button { flex: 1 1 auto; padding-inline: .4rem; }
+  .aurix-app :is(.aurix-signal,.aurix-metrics,.aurix-record,.aurix-detail,.aurix-performance,.aurix-chart-tools)
+  :is([class*="text-[10"],[class*="text-[11"]) { font-size: 12px; line-height: 1.45; }
+  .aurix-metrics .text-slate-500, .aurix-record .text-slate-500 { color: #a1b0c3; }
+  .aurix-setup { align-items: flex-start; gap: .6rem; }
+  .aurix-setup > :first-child { width: 42px; height: 42px; font-size: 13px; }
+  .aurix-setup p { line-height: 1.55; }
+  .aurix-signal-summary { display:grid; width:100%; grid-template-columns:1fr 1fr; gap:.5rem; }
+  .aurix-signal-summary > div { padding:.5rem .25rem; font-size: 14px; }
+  .aurix-signal-summary > button { grid-column:1 / -1; min-height: 44px; font-size: 14px; }
+  .aurix-zone { display:grid; grid-template-columns:minmax(0,1fr); gap:.35rem; }
+  .aurix-zone > :last-child { display:flex; justify-content:space-between; flex-wrap:wrap; gap:.25rem .5rem; align-items:baseline; }
+  .aurix-zone > :last-child > :first-child { font-size:13px; font-variant-numeric:tabular-nums; }
+  .aurix-filter { width:100%; border-radius:.75rem; }
+  .aurix-filter button { flex:1; justify-content:center; min-height: 39px; font-size:13px; padding-inline:.25rem; }
+  .aurix-record { flex-direction:column; align-items:stretch; gap:.625rem; }
+  .aurix-record > :last-child { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; }
+  .aurix-record > :last-child > :last-child { margin-left:auto; }
+  .aurix-chart-tools { gap:.6rem; }
+  .aurix-chart-tools > div { flex-wrap:wrap; }
+  .aurix-chart-tools button { min-height:36px; }
+  .aurix-session { width:100%; justify-content:space-between; padding-block:.2rem; }
+  .aurix-session button { min-height:36px; min-width:32px; justify-content:center; }
+  .aurix-session button svg { width:17px; height:17px; }
+  .aurix-detail button { min-height:44px; }
+  .aurix-detail .font-mono { font-variant-numeric:tabular-nums; }
+  .aurix-admin button { min-height:38px; }
+}
+@media (max-width: 365px) {
+  .aurix-actions { gap: .25rem; }
+  .aurix-actions button { font-size: 12px; min-width:34px; padding-inline:.35rem; }
+  .aurix-setup { flex-direction:column; }
+  .aurix-setup > :first-child { display:none; }
+  .aurix-metrics > div { padding:.55rem; }
+}
+
+.aurix-app button[hidden] { display: none; }
