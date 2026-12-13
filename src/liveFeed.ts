@@ -36,13 +36,14 @@ export function useLiveBook(enabled: boolean, asset: AssetId = 'XAUUSD') {
         const {feed, serverTime} = reply;
         const snapshot = feed.snapshot ?? last.current?.feed.snapshot;
         const history = reply.history ?? last.current?.history;
+        const news = reply.news ?? last.current?.news;
         const age = serverTime - feed.updatedAtMs;
         const maxAge = asset === 'NAS100' ? 240000 : 150000;
         if (!Number.isFinite(age) || age < 0 || age > maxAge || !snapshot || snapshot.isDemo ||
             !history || history.length !== feed.historyVersion ||
             (feed.active?.direction ?? 'WAIT') !== feed.ai.status ||
             (last.current && last.current.feed.updatedAtMs > feed.updatedAtMs)) throw new Error('Feed unavailable');
-        last.current = {feed:{...feed, snapshot}, history, serverTime};
+        last.current = {feed:{...feed, snapshot}, history, serverTime, news};
         lastSuccess.current = Date.now();
         setState({book:last.current, failed:false});
       } catch {
