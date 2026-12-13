@@ -10,6 +10,7 @@ import {
   roundPrice,
   type AIEngineResult,
   type Candle,
+  type EngineConfig,
   type FeedSnapshot,
   type SignalRecord,
   type TradeLevels,
@@ -29,6 +30,7 @@ const sessions = { asia: 'Asia', london: 'London', newyork: 'New York' } as cons
 export function evaluateClosed(
   snapshot: FeedSnapshot,
   closeMs: number,
+  config: EngineConfig = DEFAULT_CONFIG,
 ): { ai: AIEngineResult; active: LiveSignal | null } {
   if (snapshot.isDemo || !Number.isFinite(snapshot.basisOffsetUsd)) {
     throw new Error('A calibrated live snapshot is required');
@@ -47,10 +49,10 @@ export function evaluateClosed(
     throw new Error('Missing M15 candle for the requested close');
   }
 
-  const zones = detectH1Zones(closed.H1, last.close, DEFAULT_CONFIG, closed.M15);
+  const zones = detectH1Zones(closed.H1, last.close, config, closed.M15);
   const structures = detectMarketStructure(closed.M15);
   const ai = evaluateM15Confluence(
-    closed, zones, structures, computeMTFTrends(closed), DEFAULT_CONFIG, closeMs,
+    closed, zones, structures, computeMTFTrends(closed), config, closeMs,
   );
   ai.m15CloseTime = closeMs;
   if (ai.status === 'WAIT') return { ai, active: null };
@@ -58,7 +60,7 @@ export function evaluateClosed(
   // Match the same directional break that satisfied the engine's last-two-events check.
   const structure = structures.slice(-2).reverse().find(event => event.direction === ai.status);
   if (!ai.nearestZone || !structure) throw new Error('Missing confirmed signal evidence');
-  const levels = computeTradeLevels(ai, last.close, DEFAULT_CONFIG);
+  const levels = computeTradeLevels(ai, last.close, config);
   const { activeWindow } = getKillzoneStatus(closeMs);
   return {
     ai,

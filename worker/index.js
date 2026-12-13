@@ -6,6 +6,7 @@
 //   - ALLOWED_ORIGIN (defaults to "*")
 
 import { readFeed, tick } from './book.ts';
+import { isNasdaqReady, readNasdaqFeed, tickNasdaq } from './nasdaq.ts';
 import { economicCalendar } from './news.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -109,7 +110,13 @@ function checkAdmin(body, request, env) {
 
 export default {
   async scheduled(_controller, env) {
-    await tick(env.SIGNALS, Date.now());
+    const now = Date.now();
+    await tick(env.SIGNALS, now);
+    if (env.ACCESS_KEYS) {
+      await tickNasdaq(env.ACCESS_KEYS, now).catch((err) => {
+        console.error('NAS100 tick error:', err instanceof Error ? err.message : String(err));
+      });
+    }
   },
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -127,6 +134,7 @@ export default {
           .first().catch(() => null);
         lastUpdate = row?.updated;
       }
+      const nas100Ready = env.ACCESS_KEYS ? await isNasdaqReady(env.ACCESS_KEYS, now) : false;
       return jsonResp(
         {
           ok: true,
@@ -135,6 +143,7 @@ export default {
           adminConfigured: Boolean(env.ADMIN_KEY),
           signalsBound: Boolean(env.SIGNALS),
           signalsReady: Number.isFinite(lastUpdate) && now >= lastUpdate && now - lastUpdate <= 150000,
+          nas100Ready,
           serverTime: now,
         },
         200,
@@ -176,10 +185,14 @@ export default {
           return jsonResp({ok:false, error:'Akses tidak sah atau telah tamat.'}, 403, request, env);
         }
       }
-      const result = env.SIGNALS && await readFeed(env.SIGNALS, body.historyVersion, body.snapshotMs);
+      const asset = String(body.asset || 'XAUUSD').toUpperCase();
+      const result =
+        asset === 'NAS100'
+          ? await readNasdaqFeed(env.ACCESS_KEYS, body.historyVersion, body.snapshotMs, now)
+          : env.SIGNALS && (await readFeed(env.SIGNALS, body.historyVersion, body.snapshotMs));
       if (!result) return jsonResp({ok:false, error:'Menunggu data pelayan.'}, 503, request, env);
       const news = await economicCalendar(env, now);
-      return jsonResp({ok:true, serverTime:now, ...result, news}, 200, request, env);
+      return jsonResp({ok:true, asset, serverTime:now, ...result, news}, 200, request, env);
     }
 
     // 1. Public endpoint: Verify / Activate Access Key
