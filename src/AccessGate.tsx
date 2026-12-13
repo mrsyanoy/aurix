@@ -23,6 +23,11 @@ import { SignalSource } from './liveFeed';
 import type { AssetId, LiveBook } from './feedTypes';
 
 export const SessionControls = React.createContext<React.ReactNode>(null);
+export type PushApiFn = (
+  path: '/push/subscribe' | '/push/alerts' | '/push/test' | '/push/unsubscribe',
+  payload: Record<string, unknown>
+) => Promise<{ ok: boolean; error?: string; status?: number; testResult?: { ok: boolean; status?: number; error?: string } | null }>;
+export const PushApiContext = React.createContext<PushApiFn | null>(null);
 export const ACCESS_API_BASE = (import.meta.env.DEV && import.meta.env.VITE_LOCAL_TEST_API) || 'https://flat-art-7e0c.mohamadsyafiqrozi1103.workers.dev';
 
 const STORAGE_ACCESS_KEY = 'xau_cd_srv_access_key';
@@ -482,6 +487,20 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
     return response.json();
   }, [role, adminKeyValue, userRecord?.key]);
 
+  const postPush = useCallback<PushApiFn>(
+    async (path, payload) => {
+      const auth =
+        role === 'admin'
+          ? { adminKey: adminKeyValue, deviceId: getOrCreateDeviceId() }
+          : { key: userRecord?.key, deviceId: getOrCreateDeviceId() };
+      return apiPost<{ ok: boolean; error?: string; status?: number; testResult?: { ok: boolean; status?: number; error?: string } | null }>(
+        path,
+        { ...auth, ...payload }
+      );
+    },
+    [role, adminKeyValue, userRecord?.key]
+  );
+
   if (checking) {
     return (
       <div className="relative min-h-screen bg-[#05070A] text-white flex flex-col items-center justify-center p-6 gap-3 overflow-hidden">
@@ -649,7 +668,9 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
   return (
     <>
       <SignalSource.Provider value={readSignals}>
-        <SessionControls.Provider value={controls}>{children}</SessionControls.Provider>
+        <PushApiContext.Provider value={postPush}>
+          <SessionControls.Provider value={controls}>{children}</SessionControls.Provider>
+        </PushApiContext.Provider>
       </SignalSource.Provider>
 
       {/* ADMIN ACCESS KEY MANAGER MODAL */}

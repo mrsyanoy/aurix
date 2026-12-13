@@ -1,4 +1,4 @@
-import { SessionControls } from './AccessGate';
+import { PushApiContext, SessionControls } from './AccessGate';
 import { NAS100_CONFIG, type AssetId } from './feedTypes';
 import { useLiveBook } from './liveFeed';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
@@ -175,6 +175,7 @@ const RISK_TIERS: Array<{
 
 export interface PriceAlertRule {
   id: string;
+  asset?: AssetId;
   targetPrice: number;
   condition: 'above' | 'below';
   note: string;
@@ -1853,6 +1854,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
 
 export default function App() {
   const sessionControls = React.useContext(SessionControls);
+  const postPush = React.useContext(PushApiContext);
   const [mode, setMode] = useState<FeedMode>('live_binance');
   const [asset, setAssetState] = useState<AssetId>(() =>
     safeStorageGet('aurix_asset', 'XAUUSD') === 'NAS100' ? 'NAS100' : 'XAUUSD'
@@ -1913,6 +1915,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
   const demoFeedRef = useRef<IPriceFeedProvider | null>(null);
   if (!live && !demoFeedRef.current) demoFeedRef.current = new DemoXauPriceFeed(20261210);
   const sessionControls = React.useContext(SessionControls);
+  const postPush = React.useContext(PushApiContext);
   const book = live?.book;
   const active = book?.feed.active;
   const feedLoading = live?.loading ?? false;
@@ -2188,41 +2191,70 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
     }
   }, [browserNotifEnabled, lang, showToast]);
 
+  const syncAlertsToServer = useCallback(
+    (nextAlerts: PriceAlertRule[]) => {
+      if (!postPush || !pushSubJson) return;
+      try {
+        const sub = JSON.parse(pushSubJson);
+        void postPush('/push/alerts', {
+          subscription: sub,
+          priceAlerts: nextAlerts.map((r) => ({
+            id: r.id,
+            asset: r.asset || 'XAUUSD',
+            condition: r.condition,
+            targetPrice: r.targetPrice,
+            triggered: r.triggered,
+          })),
+        }).catch(() => {});
+      } catch {
+        // ignore invalid stored subscription
+      }
+    },
+    [postPush, pushSubJson]
+  );
+
   const handleAddPriceAlert = useCallback(
     (e: React.FormEvent) => {
       e.preventDefault();
       const target = Number(alertPriceInput);
       if (!Number.isFinite(target) || target <= 0) return;
+      const assetLabel = asset === 'NAS100' ? 'NAS100' : 'XAU/USD';
       const rule: PriceAlertRule = {
         id: `PA-${Date.now()}`,
+        asset,
         targetPrice: roundPrice(target),
         condition: alertCondition,
-        note: `${alertCondition === 'above' ? '≥' : '≤'} ${target.toFixed(2)}`,
+        note: `${assetLabel} ${alertCondition === 'above' ? '≥' : '≤'} ${target.toFixed(2)}`,
         triggered: false,
         createdAtMs: Date.now(),
       };
       setPriceAlerts((prev) => {
         const next = [rule, ...prev].slice(0, 15);
         safeStorageSet('xau_cd_price_alerts', JSON.stringify(next));
+        syncAlertsToServer(next);
         return next;
       });
       setAlertPriceInput('');
       showToast(
         lang === 'en'
-          ? `Price alert set: XAU/USD ${rule.note}`
-          : `Amaran harga ditetapkan: XAU/USD ${rule.note}`
+          ? `24/7 Price alert set: ${rule.note}`
+          : `Amaran harga 24/7 ditetapkan: ${rule.note}`
       );
     },
-    [alertPriceInput, alertCondition, lang, showToast]
+    [alertPriceInput, alertCondition, asset, lang, showToast, syncAlertsToServer]
   );
 
-  const handleDeletePriceAlert = useCallback((id: string) => {
-    setPriceAlerts((prev) => {
-      const next = prev.filter((r) => r.id !== id);
-      safeStorageSet('xau_cd_price_alerts', JSON.stringify(next));
-      return next;
-    });
-  }, []);
+  const handleDeletePriceAlert = useCallback(
+    (id: string) => {
+      setPriceAlerts((prev) => {
+        const next = prev.filter((r) => r.id !== id);
+        safeStorageSet('xau_cd_price_alerts', JSON.stringify(next));
+        syncAlertsToServer(next);
+        return next;
+      });
+    },
+    [syncAlertsToServer]
+  );
 
   useEffect(() => {
     const onBeforeInstall = (e: Event) => {
@@ -2701,15 +2733,34 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
           applicationServerKey: appServerKey,
         });
       }
-      const subText = JSON.stringify(sub.toJSON());
+      const subObj = sub.toJSON();
+      const subText = JSON.stringify(subObj);
       setPushSubJson(subText);
       safeStorageSet('xau_cd_push_sub', subText);
+
+      if (postPush) {
+        const syncRes = await postPush('/push/subscribe', {
+          subscription: subObj,
+          priceAlerts: priceAlerts.map((r) => ({
+            id: r.id,
+            asset: r.asset || 'XAUUSD',
+            condition: r.condition,
+            targetPrice: r.targetPrice,
+            triggered: r.triggered,
+          })),
+          test: true,
+        });
+        if (!syncRes.ok) {
+          throw new Error(syncRes.error || 'Server push sync failed');
+        }
+      }
+
       setPushSubStatus({
         ok: true,
         msg:
           lang === 'en'
-            ? 'Device subscribed! Copy the Push Subscription below into GitHub Secret WEB_PUSH_SUBSCRIPTION.'
-            : 'Peranti berjaya didaftarkan! Salin Push Subscription di bawah ke GitHub Secret WEB_PUSH_SUBSCRIPTION.',
+            ? 'Auto 24/7 Push activated! XAU/USD, NAS100 & Price Alerts will be pushed to this device even when the screen is locked.'
+            : 'Push 24/7 automatik telah aktif! Isyarat XAU/USD, NAS100 & Amaran Harga akan masuk terus ke peranti ini walaupun skrin dikunci.',
       });
       if (soundAlertsEnabled) playAlertChime('TEST');
     } catch (err) {
@@ -2724,7 +2775,37 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
     } finally {
       setPushSubscribing(false);
     }
-  }, [vapidPublicKey, lang, soundAlertsEnabled]);
+  }, [vapidPublicKey, lang, soundAlertsEnabled, postPush, priceAlerts]);
+
+  const handleTestServerPush = useCallback(async () => {
+    if (!postPush || !pushSubJson) return;
+    setPushSubscribing(true);
+    setPushSubStatus(null);
+    try {
+      const res = await postPush('/push/test', { subscription: JSON.parse(pushSubJson) });
+      if (res.ok) {
+        setPushSubStatus({
+          ok: true,
+          msg:
+            lang === 'en'
+              ? 'Server test push sent! Check your phone/desktop notifications.'
+              : 'Push ujian dari pelayan Cloudflare berjaya dihantar! Semak notifikasi peranti anda.',
+        });
+      } else {
+        setPushSubStatus({
+          ok: false,
+          msg: res.error || (lang === 'en' ? 'Server push test failed.' : 'Ujian push pelayan gagal.'),
+        });
+      }
+    } catch (err) {
+      setPushSubStatus({
+        ok: false,
+        msg: err instanceof Error ? err.message : 'Push test error',
+      });
+    } finally {
+      setPushSubscribing(false);
+    }
+  }, [postPush, pushSubJson, lang]);
   const armedPriceAlertCount = useMemo(
     () => priceAlerts.filter((r) => !r.triggered).length,
     [priceAlerts]
@@ -5579,61 +5660,61 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                 )}
               </div>
 
-              {/* Channel 2B: 24/7 Lock-Screen Background Web Push (Native VAPID · No Telegram / No ntfy) */}
-              <div className="bg-[#080B0F] border border-[#1B2430] rounded-xl p-3.5 space-y-2.5">
+              {/* Channel 2B: 24/7 Lock-Screen Background Web Push (Auto Cloudflare Worker) */}
+              <div className="bg-[#080B0F] border border-[#00E676]/40 rounded-xl p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Smartphone className="w-4 h-4 text-[#00E676]" />
                     <div className="text-xs font-bold text-white">
                       {lang === 'en'
-                        ? '24/7 Lock-Screen Push (Native Web Push · VAPID)'
-                        : 'Push Latar Belakang 24/7 (Web Push Asli · VAPID)'}
+                        ? 'Auto 24/7 Lock-Screen Push (Cloudflare)'
+                        : 'Push Automatik 24/7 (Walaupun Skrin Dikunci)'}
                     </div>
                   </div>
                   <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#00E676]/15 text-[#00E676]">
                     {pushSubJson
                       ? lang === 'en'
-                        ? 'SUBSCRIBED'
-                        : 'BERDAFTAR'
-                      : 'PWA'}
+                        ? 'AUTO 24/7 ON'
+                        : 'AKTIF 24/7'
+                      : 'AUTO'}
                   </span>
                 </div>
 
                 <p className="text-[11px] text-slate-400 leading-relaxed">
                   {lang === 'en'
-                    ? 'Receives M15 signals directly on your phone & PC even when the screen is locked — powered by your own GitHub Actions + Service Worker (no Telegram, no ntfy).'
-                    : 'Terima isyarat M15 terus di telefon & PC walaupun skrin dikunci — dijana oleh GitHub Actions + Service Worker anda sendiri (tanpa Telegram, tanpa ntfy).'}
+                    ? '1-click automatic setup: receives XAU/USD, NAS100 & your Custom Price Alerts 24/7 even when the phone screen is locked — no manual JSON or GitHub Secrets needed.'
+                    : 'Tetapan automatik 1-klik: terima isyarat XAU/USD, NAS100 & Amaran Harga anda 24/7 walaupun skrin telefon dikunci — tanpa perlu salin JSON secara manual.'}
                 </p>
 
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    value={vapidPublicKey}
-                    onChange={(e) => {
-                      setVapidPublicKey(e.target.value);
-                      safeStorageSet('xau_cd_vapid_pub', e.target.value);
-                    }}
-                    placeholder={
-                      lang === 'en'
-                        ? 'Paste VAPID Public Key (from npx web-push generate-vapid-keys)'
-                        : 'Tampal VAPID Public Key (daripada npx web-push generate-vapid-keys)'
-                    }
-                    className="flex-1 px-3 py-1.5 rounded-lg bg-[#05070A] border border-[#243142] focus:border-[#00E676] focus:outline-none text-xs text-white font-mono"
-                  />
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     disabled={pushSubscribing || !vapidPublicKey.trim()}
                     onClick={handleSubscribeWebPush}
-                    className="px-3 py-1.5 rounded-lg bg-[#00E676] text-[#05070A] text-xs font-bold hover:brightness-110 disabled:opacity-40 cursor-pointer shrink-0"
+                    className="flex-1 px-3 py-2 rounded-lg bg-[#00E676] text-[#05070A] text-xs font-extrabold hover:brightness-110 disabled:opacity-40 cursor-pointer"
                   >
                     {pushSubscribing
                       ? lang === 'en'
-                        ? 'Subscribing...'
-                        : 'Mendaftar...'
-                      : lang === 'en'
-                        ? 'Subscribe Device'
-                        : 'Daftar Peranti'}
+                        ? 'Connecting...'
+                        : 'Menyambung...'
+                      : pushSubJson
+                        ? lang === 'en'
+                          ? 'Re-Sync Push 24/7'
+                          : 'Segerakkan Semula Push 24/7'
+                        : lang === 'en'
+                          ? 'Enable Auto Push 24/7'
+                          : 'Aktifkan Push 24/7 (Auto)'}
                   </button>
+                  {pushSubJson && (
+                    <button
+                      type="button"
+                      disabled={pushSubscribing}
+                      onClick={handleTestServerPush}
+                      className="px-3 py-2 rounded-lg bg-[#121821] hover:bg-[#1B2430] border border-[#00E676]/45 text-xs font-bold text-[#00E676] disabled:opacity-40 cursor-pointer shrink-0"
+                    >
+                      {lang === 'en' ? 'Test Server Push' : 'Uji Push Pelayan'}
+                    </button>
+                  )}
                 </div>
 
                 {pushSubStatus && (
@@ -5648,50 +5729,23 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                   </p>
                 )}
 
-                {pushSubJson && (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[10.5px] text-slate-400">
-                      <span>WEB_PUSH_SUBSCRIPTION (GitHub Secret):</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (typeof navigator !== 'undefined' && navigator.clipboard) {
-                            navigator.clipboard.writeText(pushSubJson).catch(() => {});
-                          }
-                          showToast(lang === 'en' ? 'Push subscription copied!' : 'Push subscription disalin!');
-                        }}
-                        className="text-[#00E676] font-bold hover:underline cursor-pointer"
-                      >
-                        {lang === 'en' ? 'Copy JSON' : 'Salin JSON'}
-                      </button>
-                    </div>
-                    <textarea
-                      readOnly
-                      rows={2}
-                      value={pushSubJson}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-[#05070A] border border-[#1E293B] text-[10px] font-mono text-slate-300 focus:outline-none"
-                    />
-                  </div>
-                )}
-
                 <div className="text-[10.5px] text-slate-400 bg-[#05070A] border border-[#18202B] rounded-lg px-2.5 py-2 space-y-0.5">
                   <div>
-                    1. {lang === 'en' ? 'Install this app on your phone (Add to Home Screen) & enable Push above.' : 'Pasang aplikasi ini di telefon (Add to Home Screen) & aktifkan Push di atas.'}
+                    1. {lang === 'en' ? 'On iPhone: tap Share → Add to Home Screen, then open AURIX from your Home Screen.' : 'Di iPhone: tekan Share → Add to Home Screen, kemudian buka AURIX dari Skrin Utama.'}
                   </div>
                   <div>
-                    2. {lang === 'en' ? 'Run npx web-push generate-vapid-keys once, paste Public Key here & tap Subscribe Device.' : 'Jalankan npx web-push generate-vapid-keys sekali, tampal Public Key di sini & tekan Daftar Peranti.'}
-                  </div>
-                  <div>
-                    3. {lang === 'en' ? 'Save VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY & WEB_PUSH_SUBSCRIPTION in GitHub Secrets for 24/7 lock-screen alerts.' : 'Simpan VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY & WEB_PUSH_SUBSCRIPTION di GitHub Secrets untuk amaran 24/7 walaupun skrin dikunci.'}
+                    2. {lang === 'en' ? 'Tap Enable Auto Push 24/7 above and allow notifications — done! All your Price Alerts below sync automatically.' : 'Tekan Aktifkan Push 24/7 (Auto) di atas dan benarkan notifikasi — siap! Semua Amaran Harga di bawah turut aktif 24/7.'}
                   </div>
                 </div>
               </div>
 
-              {/* Custom XAU/USD Price Alerts */}
+              {/* Custom Price Alerts */}
               <div className="bg-[#080B0F] border border-[#1B2430] rounded-xl p-3.5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-bold text-white">
-                    {lang === 'en' ? 'Custom XAU/USD Price Alerts' : 'Amaran Harga XAU/USD Tersuai'}
+                    {lang === 'en'
+                      ? `Custom ${asset === 'NAS100' ? 'NAS100' : 'XAU/USD'} Price Alerts (24/7)`
+                      : `Amaran Harga ${asset === 'NAS100' ? 'NAS100' : 'XAU/USD'} Tersuai (24/7)`}
                   </div>
                   <span className="text-[11px] font-mono text-slate-400">
                     Spot: <strong className="text-[#00E676]">{snapshot.lastPrice.toFixed(2)}</strong>
