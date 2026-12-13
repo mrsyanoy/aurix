@@ -8,6 +8,13 @@
 import { readFeed, tick } from './book.ts';
 import { isNasdaqReady, readNasdaqFeed, tickNasdaq } from './nasdaq.ts';
 import { economicCalendar } from './news.ts';
+import {
+  PUSH_LAST_NAS_KEY,
+  PUSH_LAST_XAU_KEY,
+  PUSH_SUB_PREFIX,
+  endpointId,
+  sendWebPush,
+} from './push.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const KEY_PREFIX = 'key:';
@@ -108,15 +115,181 @@ function checkAdmin(body, request, env) {
   return { ok: true };
 }
 
+async function authenticateCaller(body, request, env, now) {
+  const deviceId = String((body && body.deviceId) || '').trim().slice(0, 128);
+  if (checkAdmin(body, request, env).ok) {
+    return { ok: true, ownerRole: 'admin', ownerKey: 'ADMIN', deviceId };
+  }
+  const key = normalizeKey(body && body.key);
+  const raw = key && (await env.ACCESS_KEYS.get(KEY_PREFIX + key));
+  const rec = raw && JSON.parse(raw);
+  if (
+    !rec ||
+    computeStatus(rec, now) !== 'ACTIVE' ||
+    !rec.expiresAt ||
+    rec.expiresAt <= now ||
+    (rec.lockDevice && (!deviceId || rec.deviceId !== deviceId))
+  ) {
+    return { ok: false, error: 'Akses tidak sah atau telah tamat.' };
+  }
+  return { ok: true, ownerRole: 'user', ownerKey: key, deviceId };
+}
+
+function sanitizeSubscription(sub) {
+  if (!sub || typeof sub !== 'object') return null;
+  const endpoint = String(sub.endpoint || '').trim();
+  const p256dh = String(sub.keys?.p256dh || '').trim();
+  const auth = String(sub.keys?.auth || '').trim();
+  if (!endpoint.startsWith('https://') || !p256dh || !auth) return null;
+  return { endpoint, keys: { p256dh, auth } };
+}
+
+function sanitizeAlerts(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list.slice(0, 20)) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || '').trim().slice(0, 64);
+    const asset = String(item.asset || 'XAUUSD').toUpperCase() === 'NAS100' ? 'NAS100' : 'XAUUSD';
+    const condition = item.condition === 'below' ? 'below' : 'above';
+    const targetPrice = Number(item.targetPrice);
+    if (!id || !Number.isFinite(targetPrice) || targetPrice <= 0) continue;
+    out.push({ id, asset, condition, targetPrice, triggered: Boolean(item.triggered) });
+  }
+  return out;
+}
+
+function buildSignalPushPayload(assetLabel, active) {
+  const grade = active.confluenceScore >= 80 ? 'A+' : active.confluenceScore >= 68 ? 'A' : 'B+';
+  const zRange = `${active.zoneLow.toFixed(2)} - ${active.zoneHigh.toFixed(2)}`;
+  return {
+    title: `${assetLabel} ${active.direction} NOW [${grade}]`,
+    body: `ZONE: ${zRange}\nSL: ${active.levels.slPrice.toFixed(2)}\nTP: ${active.levels.tp2Price.toFixed(2)}\n${active.zoneLabel} (M15 Reject)`,
+    url: './',
+    tag: `aurix-${assetLabel.toLowerCase()}-signal`,
+  };
+}
+
+async function dispatchCronPushes(env, xauFeed, nasFeed, now) {
+  const pub = String(env.VAPID_PUBLIC_KEY || '').trim();
+  const priv = String(env.VAPID_PRIVATE_KEY || '').trim();
+  if (!pub || !priv || !env.ACCESS_KEYS) return;
+  const subject = String(env.VAPID_SUBJECT || 'mailto:alerts@aurix.app').trim();
+
+  const signalPayloads = [];
+  if (xauFeed?.active?.id) {
+    const lastId = await env.ACCESS_KEYS.get(PUSH_LAST_XAU_KEY);
+    if (lastId !== xauFeed.active.id) {
+      await env.ACCESS_KEYS.put(PUSH_LAST_XAU_KEY, xauFeed.active.id);
+      signalPayloads.push(buildSignalPushPayload('GOLD', xauFeed.active));
+    }
+  }
+  if (nasFeed?.active?.id) {
+    const lastId = await env.ACCESS_KEYS.get(PUSH_LAST_NAS_KEY);
+    if (lastId !== nasFeed.active.id) {
+      await env.ACCESS_KEYS.put(PUSH_LAST_NAS_KEY, nasFeed.active.id);
+      signalPayloads.push(buildSignalPushPayload('NAS100', nasFeed.active));
+    }
+  }
+
+  const xauPrice = Number(xauFeed?.snapshot?.lastPrice);
+  const nasPrice = Number(nasFeed?.snapshot?.lastPrice);
+
+  const listed = await env.ACCESS_KEYS.list({ prefix: PUSH_SUB_PREFIX, limit: 200 });
+  if (!listed.keys.length) return;
+
+  for (const entry of listed.keys) {
+    const raw = await env.ACCESS_KEYS.get(entry.name);
+    if (!raw) continue;
+    let subRec;
+    try {
+      subRec = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+
+    // Verify user Access Key is still active (stop pushing automatically once expired or revoked)
+    if (subRec.ownerRole === 'user') {
+      const keyRaw = await env.ACCESS_KEYS.get(KEY_PREFIX + subRec.ownerKey);
+      const keyRec = keyRaw ? JSON.parse(keyRaw) : null;
+      if (!keyRec || computeStatus(keyRec, now) !== 'ACTIVE' || !keyRec.expiresAt || keyRec.expiresAt <= now) {
+        continue;
+      }
+    }
+
+    const toSend = [...signalPayloads];
+    let alertsDirty = false;
+    if (Array.isArray(subRec.priceAlerts) && subRec.priceAlerts.length > 0) {
+      for (const a of subRec.priceAlerts) {
+        if (a.triggered) continue;
+        const spot = a.asset === 'NAS100' ? nasPrice : xauPrice;
+        if (!Number.isFinite(spot) || spot <= 0) continue;
+        const crossed =
+          (a.condition === 'above' && spot >= a.targetPrice) ||
+          (a.condition === 'below' && spot <= a.targetPrice);
+        if (crossed) {
+          a.triggered = true;
+          alertsDirty = true;
+          const label = a.asset === 'NAS100' ? 'NAS100' : 'XAU/USD';
+          toSend.push({
+            title: `Amaran Harga ${label}`,
+            body: `${label} ${a.condition === 'above' ? '≥' : '≤'} ${a.targetPrice.toFixed(2)} (Spot ${spot.toFixed(2)})`,
+            url: './',
+            tag: `aurix-price-${a.id}`,
+          });
+        }
+      }
+    }
+
+    let gone = false;
+    for (const payload of toSend) {
+      try {
+        const res = await sendWebPush(subRec.subscription, payload, pub, priv, subject);
+        if (res.gone) {
+          gone = true;
+          break;
+        }
+      } catch (err) {
+        console.error('Auto Web Push error:', err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    if (gone) {
+      await env.ACCESS_KEYS.delete(entry.name);
+    } else if (alertsDirty) {
+      subRec.updatedAt = now;
+      await env.ACCESS_KEYS.put(entry.name, JSON.stringify(subRec));
+    }
+  }
+}
+
 export default {
   async scheduled(_controller, env) {
     const now = Date.now();
     await tick(env.SIGNALS, now);
+    let nasFeed = null;
     if (env.ACCESS_KEYS) {
-      await tickNasdaq(env.ACCESS_KEYS, now).catch((err) => {
+      nasFeed = await tickNasdaq(env.ACCESS_KEYS, now).catch((err) => {
         console.error('NAS100 tick error:', err instanceof Error ? err.message : String(err));
+        return null;
       });
     }
+    let xauFeed = null;
+    if (env.SIGNALS) {
+      const row = await env.SIGNALS.prepare('SELECT payload FROM signal_state WHERE id=1')
+        .first()
+        .catch(() => null);
+      if (row?.payload) {
+        try {
+          xauFeed = JSON.parse(row.payload);
+        } catch {
+          xauFeed = null;
+        }
+      }
+    }
+    await dispatchCronPushes(env, xauFeed, nasFeed, now).catch((err) => {
+      console.error('Cron push dispatch error:', err instanceof Error ? err.message : String(err));
+    });
   },
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -144,6 +317,7 @@ export default {
           signalsBound: Boolean(env.SIGNALS),
           signalsReady: Number.isFinite(lastUpdate) && now >= lastUpdate && now - lastUpdate <= 150000,
           nas100Ready,
+          pushConfigured: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY),
           serverTime: now,
         },
         200,
@@ -193,6 +367,106 @@ export default {
       if (!result) return jsonResp({ok:false, error:'Menunggu data pelayan.'}, 503, request, env);
       const news = await economicCalendar(env, now);
       return jsonResp({ok:true, asset, serverTime:now, ...result, news}, 200, request, env);
+    }
+
+    // Auto Web Push 24/7 endpoints (no manual GitHub Secrets per user!)
+    if (path === '/push/subscribe') {
+      const auth = await authenticateCaller(body, request, env, now);
+      if (!auth.ok) return jsonResp({ ok: false, error: auth.error }, 403, request, env);
+      const sub = sanitizeSubscription(body.subscription);
+      if (!sub) return jsonResp({ ok: false, error: 'Langganan Push tidak sah.' }, 400, request, env);
+      const id = await endpointId(sub.endpoint);
+      const existingRaw = await env.ACCESS_KEYS.get(PUSH_SUB_PREFIX + id);
+      const existing = existingRaw ? JSON.parse(existingRaw) : null;
+      const priceAlerts = Array.isArray(body.priceAlerts)
+        ? sanitizeAlerts(body.priceAlerts)
+        : existing?.priceAlerts || [];
+      const record = {
+        id,
+        subscription: sub,
+        ownerRole: auth.ownerRole,
+        ownerKey: auth.ownerKey,
+        deviceId: auth.deviceId,
+        priceAlerts,
+        updatedAt: now,
+      };
+      await env.ACCESS_KEYS.put(PUSH_SUB_PREFIX + id, JSON.stringify(record));
+
+      let testResult = null;
+      if (body.test && env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY) {
+        testResult = await sendWebPush(
+          sub,
+          {
+            title: 'AURIX Push 24/7 Aktif!',
+            body: 'Peranti anda kini menerima isyarat XAU/USD, NAS100 & Amaran Harga walaupun skrin dikunci.',
+            url: './',
+            tag: 'aurix-welcome-push',
+          },
+          String(env.VAPID_PUBLIC_KEY).trim(),
+          String(env.VAPID_PRIVATE_KEY).trim(),
+          String(env.VAPID_SUBJECT || 'mailto:alerts@aurix.app').trim()
+        ).catch((err) => ({ ok: false, status: 0, error: err instanceof Error ? err.message : String(err) }));
+      }
+      return jsonResp({ ok: true, id, testResult, serverTime: now }, 200, request, env);
+    }
+
+    if (path === '/push/alerts') {
+      const auth = await authenticateCaller(body, request, env, now);
+      if (!auth.ok) return jsonResp({ ok: false, error: auth.error }, 403, request, env);
+      const sub = sanitizeSubscription(body.subscription);
+      if (!sub) return jsonResp({ ok: false, error: 'Peranti belum didaftarkan untuk Push 24/7.' }, 400, request, env);
+      const id = await endpointId(sub.endpoint);
+      const existingRaw = await env.ACCESS_KEYS.get(PUSH_SUB_PREFIX + id);
+      const existing = existingRaw ? JSON.parse(existingRaw) : null;
+      const record = {
+        id,
+        subscription: sub,
+        ownerRole: auth.ownerRole,
+        ownerKey: auth.ownerKey,
+        deviceId: auth.deviceId,
+        priceAlerts: sanitizeAlerts(body.priceAlerts),
+        updatedAt: now,
+      };
+      await env.ACCESS_KEYS.put(PUSH_SUB_PREFIX + id, JSON.stringify(record));
+      return jsonResp({ ok: true, id, count: record.priceAlerts.length, updated: Boolean(existing) }, 200, request, env);
+    }
+
+    if (path === '/push/test') {
+      const auth = await authenticateCaller(body, request, env, now);
+      if (!auth.ok) return jsonResp({ ok: false, error: auth.error }, 403, request, env);
+      const sub = sanitizeSubscription(body.subscription);
+      if (!sub) return jsonResp({ ok: false, error: 'Sila aktifkan Push 24/7 dahulu.' }, 400, request, env);
+      const pub = String(env.VAPID_PUBLIC_KEY || '').trim();
+      const priv = String(env.VAPID_PRIVATE_KEY || '').trim();
+      if (!pub || !priv) {
+        return jsonResp({ ok: false, error: 'VAPID keys belum ditetapkan di Cloudflare Worker.' }, 500, request, env);
+      }
+      const res = await sendWebPush(
+        sub,
+        {
+          title: 'Ujian Push 24/7 · AURIX',
+          body: 'Sambungan pelayan Cloudflare Push berjaya! Isyarat XAU/USD, NAS100 & Amaran Harga akan masuk terus ke peranti ini.',
+          url: './',
+          tag: 'aurix-test-push',
+        },
+        pub,
+        priv,
+        String(env.VAPID_SUBJECT || 'mailto:alerts@aurix.app').trim()
+      );
+      if (!res.ok) {
+        return jsonResp({ ok: false, status: res.status, error: res.error || `Push HTTP ${res.status}` }, 502, request, env);
+      }
+      return jsonResp({ ok: true, status: res.status }, 200, request, env);
+    }
+
+    if (path === '/push/unsubscribe') {
+      const auth = await authenticateCaller(body, request, env, now);
+      if (!auth.ok) return jsonResp({ ok: false, error: auth.error }, 403, request, env);
+      const endpoint = String(body.endpoint || body.subscription?.endpoint || '').trim();
+      if (!endpoint) return jsonResp({ ok: false, error: 'Endpoint diperlukan.' }, 400, request, env);
+      const id = await endpointId(endpoint);
+      await env.ACCESS_KEYS.delete(PUSH_SUB_PREFIX + id);
+      return jsonResp({ ok: true, deleted: id }, 200, request, env);
     }
 
     // 1. Public endpoint: Verify / Activate Access Key
