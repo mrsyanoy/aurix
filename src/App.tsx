@@ -1,4 +1,5 @@
 import { SessionControls } from './AccessGate';
+import { NAS100_CONFIG, type AssetId } from './feedTypes';
 import { useLiveBook } from './liveFeed';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
@@ -923,6 +924,7 @@ interface CandlestickChartProps {
   showEma: boolean;
   onToggleEma: () => void;
   lang: UiLang;
+  tvSymbol?: string;
 }
 
 const TV_INTERVAL_MAP: Record<ChartTimeframe, string> = {
@@ -952,6 +954,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
   showEma,
   onToggleEma,
   lang,
+  tvSymbol = 'PEPPERSTONE:XAUUSD',
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1609,7 +1612,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
 
   const timeframes: ChartTimeframe[] = ['M5', 'M15', 'M30', 'H1'];
   const tvIframeSrc = `https://s.tradingview.com/widgetembed/?symbol=${encodeURIComponent(
-    'PEPPERSTONE:XAUUSD'
+    tvSymbol
   )}&interval=${TV_INTERVAL_MAP[timeframe]}&hidesidetoolbar=0&symboledit=1&saveimage=1&toolbarbg=06090d&theme=dark&style=1&timezone=Asia%2FKuala_Lumpur&withdateranges=1&hideideas=1&locale=en`;
 
   return (
@@ -1713,7 +1716,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
         ) : (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono bg-[#00E676]/10 text-[#00E676] border border-[#00E676]/30">
             <span className="w-1.5 h-1.5 rounded-full bg-[#00E676]" />
-            PEPPERSTONE:XAUUSD · {timeframe}
+            {tvSymbol} · {timeframe}
           </span>
         )}
       </div>
@@ -1851,18 +1854,42 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
 export default function App() {
   const sessionControls = React.useContext(SessionControls);
   const [mode, setMode] = useState<FeedMode>('live_binance');
-  const live = useLiveBook(mode === 'live_binance');
+  const [asset, setAssetState] = useState<AssetId>(() =>
+    safeStorageGet('aurix_asset', 'XAUUSD') === 'NAS100' ? 'NAS100' : 'XAUUSD'
+  );
+  const setAsset = useCallback((next: AssetId) => {
+    setAssetState(next);
+    safeStorageSet('aurix_asset', next);
+  }, []);
+  const live = useLiveBook(mode === 'live_binance', asset);
   if (mode === 'live_binance' && !live.book) {
     const en = safeStorageGet('xau_cd_lang', 'bm') === 'en';
     return (
       <main className="min-h-dvh grid place-items-center bg-[#05070A] px-5 text-slate-100">
         <section className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-800 bg-[#0B0F14] p-6">
-          <h1 className="font-black tracking-widest">AURIX</h1>
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="font-black tracking-widest">AURIX</h1>
+            <div className="inline-flex p-0.5 rounded-lg bg-[#05070A] border border-[#1E293B]">
+              {(['XAUUSD', 'NAS100'] as const).map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setAsset(id)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                    asset === id ? 'bg-[#00E676] text-[#05070A]' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {id === 'XAUUSD' ? 'XAU/USD' : 'NAS100'}
+                </button>
+              ))}
+            </div>
+          </div>
           <p role="status" className="text-sm text-slate-300">{live.failed
-            ? (en ? 'Live signals are unavailable. Reconnecting automatically.' : 'Isyarat langsung belum tersedia. Sambungan akan dicuba semula.')
-            : (en ? 'Syncing signals and history…' : 'Menyegerakkan isyarat dan rekod…')}</p>
+            ? (en ? `${asset === 'NAS100' ? 'NAS100' : 'XAU/USD'} live signals are unavailable. Reconnecting automatically.` : `Isyarat langsung ${asset === 'NAS100' ? 'NAS100' : 'XAU/USD'} belum tersedia. Sambungan akan dicuba semula.`)
+            : (en ? `Syncing ${asset === 'NAS100' ? 'NAS100 (NQ=F)' : 'XAU/USD'} signals and history…` : `Menyegerakkan isyarat ${asset === 'NAS100' ? 'NAS100 (NQ=F)' : 'XAU/USD'} dan rekod…`)}</p>
           {live.failed && <div className="flex flex-wrap gap-3">
             <button className="rounded-lg bg-emerald-400 px-4 py-3 font-semibold text-black" onClick={live.refresh}>{en ? 'Retry' : 'Cuba lagi'}</button>
+            {asset === 'NAS100' && <button className="rounded-lg border border-slate-700 px-3 py-3 text-slate-200" onClick={() => setAsset('XAUUSD')}>XAU/USD</button>}
             <button className="px-3 py-3 text-amber-300" onClick={() => setMode('demo')}>{en ? 'Open demo' : 'Buka demo'}</button>
           </div>}
           {sessionControls}
@@ -1870,16 +1897,18 @@ export default function App() {
       </main>
     );
   }
-  return <Dashboard key={mode} live={mode === 'demo' ? null : live}
-    feedMode={mode} setFeedMode={setMode} />;
+  return <Dashboard key={`${mode}-${asset}`} live={mode === 'demo' ? null : live}
+    feedMode={mode} setFeedMode={setMode} asset={asset} setAsset={setAsset} />;
 }
 
 type Detail = SignalRecord | (Omit<SignalRecord, 'outcome'|'pips'> & {outcome:'Open', pips:0});
 
-function Dashboard({live, feedMode, setFeedMode}: {
+function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
   live: ReturnType<typeof useLiveBook> | null;
   feedMode: FeedMode;
   setFeedMode: (mode:FeedMode) => void;
+  asset: AssetId;
+  setAsset: (asset: AssetId) => void;
 }) {
   const demoFeedRef = useRef<IPriceFeedProvider | null>(null);
   if (!live && !demoFeedRef.current) demoFeedRef.current = new DemoXauPriceFeed(20261210);
@@ -1893,7 +1922,7 @@ function Dashboard({live, feedMode, setFeedMode}: {
     ...DEFAULT_CONFIG,
     brokerOffsetUsd: Number(safeStorageGet('xau_cd_broker_offset', '0')) || 0,
   }));
-  const config = live ? DEFAULT_CONFIG : demoConfig;
+  const config = live ? (asset === 'NAS100' ? NAS100_CONFIG : DEFAULT_CONFIG) : demoConfig;
   const [timeframe, setTimeframe] = useState<ChartTimeframe>('M15');
   const [selectedMtfDetail, setSelectedMtfDetail] = useState<TrendTimeframe | null>(null);
   const [chartViewMode, setChartViewMode] = useState<ChartViewMode>('confluence');
@@ -2887,7 +2916,7 @@ function Dashboard({live, feedMode, setFeedMode}: {
                   </span>
                 ) : (
                   <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded bg-[#00E676]/15 text-[#00E676] border border-[#00E676]/40 inline-flex items-center gap-1">
-                    <Wifi className="w-3 h-3" /> LIVE · BINANCE
+                    <Wifi className="w-3 h-3" /> {asset === 'NAS100' ? (snapshot.providerName.includes('Closed') ? 'NAS100 · CLOSED' : 'LIVE · NQ=F') : 'LIVE · GOLD'}
                   </span>
                 )}
               </div>
@@ -2901,7 +2930,7 @@ function Dashboard({live, feedMode, setFeedMode}: {
           <div className="flex max-sm:w-full items-center gap-3 sm:gap-5 bg-[#0B0F14] border border-[#1B2430] rounded-lg px-2.5 sm:px-3.5 py-1.5">
             <div className="max-sm:flex max-sm:w-full max-sm:items-center max-sm:justify-between max-sm:gap-2">
               <div className="text-[11px] sm:text-[10px] uppercase tracking-wider text-slate-400 font-semibold flex max-sm:flex-col max-sm:items-start items-center sm:gap-1.5">
-                <span>XAU/USD · PAXG</span>
+                <span>{asset === 'NAS100' ? 'NAS100 · NQ=F' : 'XAU/USD · PAXG'}</span>
                 {feedLoading && <span className="text-[#00E676]">· {t.connecting}</span>}
               </div>
               <div className="flex flex-wrap justify-end items-baseline gap-x-2">
@@ -2937,6 +2966,34 @@ function Dashboard({live, feedMode, setFeedMode}: {
           </div>
 
           <div className="aurix-actions flex flex-wrap items-center gap-1.5 sm:gap-2">
+            {/* XAU/USD | NAS100 Asset Switcher */}
+            {feedMode !== 'demo' && (
+              <div className="inline-flex p-0.5 rounded-lg bg-[#0B0F14] border border-[#1E293B]" aria-label="Asset switcher">
+                <button
+                  type="button"
+                  onClick={() => setAsset('XAUUSD')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                    asset === 'XAUUSD'
+                      ? 'bg-[#00E676] text-[#05070A]'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  XAU/USD
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAsset('NAS100')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                    asset === 'NAS100'
+                      ? 'bg-[#00E676] text-[#05070A]'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  NAS100
+                </button>
+              </div>
+            )}
+
             {/* BM | EN Language Switcher */}
             <div className="inline-flex p-0.5 rounded-lg bg-[#0B0F14] border border-[#1E293B]" aria-label="Language switcher">
               <button
@@ -3694,6 +3751,7 @@ function Dashboard({live, feedMode, setFeedMode}: {
               showEma={showEma}
               onToggleEma={() => setShowEma((v) => !v)}
               lang={lang}
+              tvSymbol={asset === 'NAS100' ? 'PEPPERSTONE:NAS100' : 'PEPPERSTONE:XAUUSD'}
             />
 
             {/* Confirmed H1 Zones List (Clean Rows matching reference) */}

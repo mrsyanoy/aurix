@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 
 import { SignalSource } from './liveFeed';
-import type { LiveBook } from './feedTypes';
+import type { AssetId, LiveBook } from './feedTypes';
 
 export const SessionControls = React.createContext<React.ReactNode>(null);
 export const ACCESS_API_BASE = (import.meta.env.DEV && import.meta.env.VITE_LOCAL_TEST_API) || 'https://flat-art-7e0c.mohamadsyafiqrozi1103.workers.dev';
@@ -469,13 +469,13 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
   );
 
   // Loading state while validating stored session
-  const readSignals = useCallback(async (signal: AbortSignal, prev?: LiveBook) => {
+  const readSignals = useCallback(async (signal: AbortSignal, prev?: LiveBook, asset: AssetId = 'XAUUSD') => {
     const auth = role === 'admin' ? {adminKey: adminKeyValue}
       : {key:userRecord?.key, deviceId:getOrCreateDeviceId()};
     const response = await fetch(ACCESS_API_BASE + '/signals', {
       method: 'POST', signal, cache: 'no-store',
       headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({...auth, historyVersion:prev?.feed.historyVersion,
+      body: JSON.stringify({...auth, asset, historyVersion:prev?.feed.historyVersion,
         snapshotMs:prev?.feed.snapshot.updatedAtMs}),
     });
     if (!response.ok) throw new Error('Signal sync failed');
