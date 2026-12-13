@@ -1,0 +1,122 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { tick, readFeed } from '../worker/book.ts';
+import { bars } from '../worker/market.ts';
+import worker from '../worker/index.js';
+import { snapshot, closeMs, minute } from './fixture.mjs';
+import { makeDB, mockEnv, request } from './db.mjs';
+
+const market = {
+  marketSnapshot: async t => snapshot(1, 12.75, t),
+  bars: async (_tf, period, until, n) => Array.from({length:n}, (_,i) =>
+    ({time:until - (n-i)*period, high:2321, low:2314})),
+};
+
+test('customer and admin see identical, frozen records before and after settlement', async () => {
+  const env = mockEnv();
+  const admin = {adminKey:env.ADMIN_KEY};
+  const client = {key:'GOLD-TEST-ONLY',deviceId:'client-one'};
+  const post = (body, path) => worker.fetch(request(body, path), env);
+  assert.equal((await post(admin)).status, 503);
+  assert.equal((await post({...admin,customKey:client.key}, '/admin/create')).status,200);
+  assert.equal((await post(client)).status,403);
+  assert.equal((await post(client,'/verify')).status,200);
+  assert.equal((await post({...client,deviceId:'other'})).status,403);
+  assert.equal((await post({key:client.key})).status,403);
+  await tick(env.SIGNALS, closeMs, market);
+  const read = async auth => {
+    const result = await post(auth);
+    assert.equal(result.status,200);
+    assert.match(result.headers.get('Cache-Control'),/no-store/);
+    const {feed,history} = await result.json();
+    return {feed,history};
+  };
+  const first = await read(client);
+  assert.deepEqual(first, await read(admin));
+  assert.equal(first.history.length,0);
+  assert.equal(first.feed.active.entryPrice,2329.5);
+  await tick(env.SIGNALS,closeMs + minute,market);
+  const second = await read(client);
+  assert.deepEqual(second, await read(admin));
+  assert.equal(second.feed.active,null);
+  assert.equal(second.feed.ai.status,'WAIT');
+  assert.equal(second.history.length,1);
+  assert.equal(second.history[0].pips,30);
+  assert.deepEqual(second.history[0].levels,first.feed.active.levels);
+  assert.equal((await post({...admin, key:client.key,action:'revoke'},'/admin/action')).status,200);
+  assert.equal((await post(client)).status,403);
+});
+
+test('duplicate cron calls and retries append exactly one result, with incremental reads', async () => {
+  const db = makeDB();
+  for (const now of [closeMs,closeMs+minute]) {
+    await Promise.all([tick(db,now,market), tick(db,now,market)]);
+    await tick(db,now+900,market);
+  }
+  const {feed,history} = await readFeed(db);
+  assert.equal(history.length,1);
+  const fresh = await readFeed(db,feed.historyVersion,feed.snapshot.updatedAtMs);
+  assert.equal(fresh.history,undefined);
+  assert.equal(fresh.feed.snapshot,undefined);
+  assert.equal(db.sql.prepare('SELECT count(*) AS n FROM signal_log').get().n,1);
+});
+
+test('ambiguous bars, failures and missed publication times never turn into performance', async () => {
+  const db = makeDB();
+  await tick(db,closeMs,market);
+  await assert.rejects(tick(db,closeMs+minute,{...market,bars:async()=>{throw Error('no data')}}));
+  assert.ok((await readFeed(db)).feed.active);
+  await tick(db,closeMs+minute,{...market,bars:async()=>[{time:closeMs,low:2290,high:2330}]});
+  const {feed,history} = await readFeed(db);
+  assert.equal(feed.active,null);
+  assert.equal(feed.ambiguous,1);
+  assert.equal(history.length,0);
+  assert.equal(db.sql.prepare('SELECT state FROM signal_log').get().state,'ambiguous');
+  const late = makeDB();
+  await tick(late,closeMs+minute*2,market);
+  assert.equal((await readFeed(late)).feed.active,null);
+});
+
+test('a delayed settlement replays all missing closed minutes exactly once',async () => {
+  const db=makeDB();
+  await tick(db,closeMs,market);
+  const calls=[];
+  const end=closeMs+1010*minute;
+  const slow={...market,bars: async (tf, step, until, n)=>{
+    calls.push(n);
+    return (await market.bars(tf,step,until,n)).map(c=>({...c,high:c.time>=end-minute?2325:2316}));
+  }};
+  await tick(db,end,slow);
+  assert.equal((await readFeed(db)).feed.updatedAtMs,closeMs);
+  await tick(db,end,slow);
+  assert.deepEqual(calls,[1000,10]);
+  assert.equal((await readFeed(db)).history[0].closedAtMs,end);
+});
+
+test('unexpected candle gaps fail closed', async t => {
+  t.mock.method(globalThis,'fetch',async()=>Response.json([[0,'12','13','11','12','4',59999]]));
+  await assert.rejects(bars('1m',minute,2*minute,1),/Invalid/);
+  await assert.rejects(bars('1m',minute,2*minute,2),/Missing/);
+});
+
+test('a hit that might predate publication is never counted as a win', async () => {
+  const db = makeDB();
+  await tick(db, closeMs + 12000, market);
+  await tick(db, closeMs + minute, market);
+  const {feed, history} = await readFeed(db);
+  assert.equal(feed.ambiguous, 1);
+  assert.equal(history.length, 0);
+  assert.equal(feed.active, null);
+});
+
+test('health confirms an initialized, fresh feed without revealing signal or account data', async () => {
+  const env = mockEnv();
+  const health = async () => (await worker.fetch(new Request('http://localhost/health'), env)).json();
+  assert.equal((await health()).signalsReady, false);
+  const now=Date.now();
+  await tick(env.SIGNALS,now,market);
+  const status=await health();
+  assert.equal(status.signalsReady,true);
+  assert.equal(status.feed,undefined);
+  assert.equal(status.adminKey,undefined);
+});
