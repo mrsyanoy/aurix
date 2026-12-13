@@ -1,6 +1,24 @@
 const CACHE_NAME = 'aurix-v3';
 
-self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('install', (event) => {
+  const isUpdate = Boolean(self.registration.active);
+  event.waitUntil((async () => {
+    await self.skipWaiting();
+    if (!isUpdate) return;
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    clients.forEach((client) => client.postMessage({ type: 'AURIX_APP_UPDATED' }));
+    if (self.Notification && self.Notification.permission === 'granted') {
+      await self.registration.showNotification('Aurix dikemas kini', {
+        body: 'Versi baharu Aurix sudah tersedia.',
+        icon: './icon-192.png',
+        badge: './icon-192.png',
+        tag: 'aurix-app-update',
+        renotify: false,
+        data: { url: './' },
+      });
+    }
+  })());
+});
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
