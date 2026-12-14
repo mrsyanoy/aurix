@@ -219,3 +219,23 @@ test('closed market VETO: providerName containing Closed triggers volatility VET
   assert.equal(vol.verdict, 'VETO');
   assert.match(vol.reasonBm, /Pasaran sedang tutup/i);
 });
+
+import { advance } from '../worker/book.ts';
+import { closeMs as fixtureCloseMs, snapshot as makeFixtureSnapshot } from './fixture.mjs';
+
+test('advance() blocks signal publication when council vetoCheck returns vetoed=true', async () => {
+  const snap = makeFixtureSnapshot(1);
+  const mockMarket = {
+    bars: async () => [],
+    marketSnapshot: async () => snap,
+  };
+  const change = await advance(null, fixtureCloseMs, mockMarket, () => ({
+    vetoed: true,
+    reason: 'VETO — Isnin awal terlalu volatile.',
+  }));
+  assert.ok(change);
+  assert.equal(change.opened, undefined);
+  assert.equal(change.feed.active, null);
+  assert.equal(change.feed.ai.status, 'WAIT');
+  assert.match(change.feed.ai.biasSummary, /VETO/);
+});
