@@ -2115,6 +2115,10 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
   const [pnlPipsInput, setPnlPipsInput] = useState<string>('');
   const [pnlTradesInput, setPnlTradesInput] = useState<string>('1');
   const [pnlNoteInput, setPnlNoteInput] = useState<string>('');
+  const [pipCalcSide, setPipCalcSide] = useState<'BUY' | 'SELL'>('SELL');
+  const [pipCalcLot, setPipCalcLot] = useState<string>('0.03');
+  const [pipCalcEntry, setPipCalcEntry] = useState<string>('');
+  const [pipCalcExit, setPipCalcExit] = useState<string>('');
   const [lotAccountMode, setLotAccountMode] = useState<'standard' | 'cent'>(() =>
     safeStorageGet('aurix_lot_acct_mode', 'standard') === 'cent' ? 'cent' : 'standard'
   );
@@ -5331,6 +5335,212 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                 </div>
               </div>
             </div>
+
+            {/* PIPS & P/L CALCULATOR (XAU/USD & NAS100 · Cent / Standard) */}
+            {(() => {
+              const lotVal = Number.parseFloat(pipCalcLot);
+              const entryVal = Number.parseFloat(pipCalcEntry);
+              const exitVal = Number.parseFloat(pipCalcExit);
+              const valid =
+                Number.isFinite(lotVal) &&
+                lotVal > 0 &&
+                Number.isFinite(entryVal) &&
+                entryVal > 0 &&
+                Number.isFinite(exitVal) &&
+                exitVal > 0;
+              const priceDiff = valid ? (pipCalcSide === 'BUY' ? exitVal - entryVal : entryVal - exitVal) : 0;
+              const isNas = asset === 'NAS100';
+              const pips = isNas ? priceDiff : priceDiff * 10;
+              const rawContractValue = isNas ? priceDiff * lotVal * 1 : priceDiff * lotVal * 100;
+              const isCent = lotAccountMode === 'cent';
+              const pnlCent = isCent ? rawContractValue : rawContractValue * 100;
+              const pnlUsd = isCent ? rawContractValue / 100 : rawContractValue;
+              const isWin = pnlUsd >= 0;
+
+              const applyCalcToPnlForm = (mode: 'replace' | 'add') => {
+                if (!valid) return;
+                const tradeLabel = `${pipCalcSide} ${lotVal} lot (${entryVal.toFixed(2)}→${exitVal.toFixed(2)}${isCent ? `, ${pnlCent >= 0 ? '+' : ''}${pnlCent.toFixed(2)} sen` : ''})`;
+                if (mode === 'add') {
+                  const curUsd = Number.parseFloat(pnlUsdInput) || 0;
+                  const curPips = Number.parseFloat(pnlPipsInput) || 0;
+                  const curTrades = Math.max(0, Number.parseInt(pnlTradesInput, 10) || 0);
+                  setPnlUsdInput((curUsd + pnlUsd).toFixed(2));
+                  setPnlPipsInput((curPips + pips).toFixed(1));
+                  setPnlTradesInput(String(curTrades + 1));
+                  setPnlNoteInput((prev) => (prev.trim() ? `${prev.trim()} | ${tradeLabel}` : tradeLabel));
+                } else {
+                  setPnlUsdInput(pnlUsd.toFixed(2));
+                  setPnlPipsInput(pips.toFixed(1));
+                  setPnlTradesInput('1');
+                  setPnlNoteInput(tradeLabel);
+                }
+              };
+
+              return (
+                <div className="rounded-xl bg-[#080B0F] border border-[#1B2430] p-4 space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Calculator className="w-4 h-4 text-[#00E676]" />
+                      <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-white">
+                        {lang === 'en'
+                          ? `PIPS & P/L CALCULATOR (${asset === 'NAS100' ? 'NAS100' : 'XAU/USD'})`
+                          : `KALKULATOR PIPS & UNTUNG/RUGI (${asset === 'NAS100' ? 'NAS100' : 'XAU/USD'})`}
+                      </h3>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="inline-flex p-0.5 rounded-lg bg-[#05070A] border border-[#1B2430]">
+                        <button
+                          type="button"
+                          onClick={() => setPipCalcSide('BUY')}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
+                            pipCalcSide === 'BUY' ? 'bg-[#00E676] text-[#05070A]' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          BUY
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPipCalcSide('SELL')}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
+                            pipCalcSide === 'SELL' ? 'bg-rose-500 text-white' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          SELL
+                        </button>
+                      </div>
+
+                      <div className="inline-flex p-0.5 rounded-lg bg-[#05070A] border border-[#1B2430]">
+                        <button
+                          type="button"
+                          onClick={() => setLotAccountMode('cent')}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
+                            isCent ? 'bg-amber-400 text-[#05070A]' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {lang === 'en' ? 'Cent (¢)' : 'Akaun Sen (¢)'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLotAccountMode('standard')}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
+                            !isCent ? 'bg-sky-400 text-[#05070A]' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          Standard ($)
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[10.5px] font-bold uppercase text-slate-400 mb-1">
+                        {lang === 'en' ? 'Lot Size' : 'Saiz Lot'}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        value={pipCalcLot}
+                        onChange={(e) => setPipCalcLot(e.target.value)}
+                        placeholder="0.03"
+                        className="w-full px-3 py-2 rounded-lg bg-[#05070A] border border-[#243142] focus:border-[#00E676] focus:outline-none text-xs font-mono text-white"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[10.5px] font-bold uppercase text-slate-400">
+                          {lang === 'en' ? 'Entry Price' : 'Harga Entry'}
+                        </label>
+                        {snapshot.lastPrice > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setPipCalcEntry(snapshot.lastPrice.toFixed(2))}
+                            className="text-[10px] font-mono text-[#00E676] hover:underline cursor-pointer"
+                          >
+                            {lang === 'en' ? 'Use Spot' : 'Harga Semasa'}
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={pipCalcEntry}
+                        onChange={(e) => setPipCalcEntry(e.target.value)}
+                        placeholder="cth: 3703.93"
+                        className="w-full px-3 py-2 rounded-lg bg-[#05070A] border border-[#243142] focus:border-[#00E676] focus:outline-none text-xs font-mono text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10.5px] font-bold uppercase text-slate-400 mb-1">
+                        {lang === 'en' ? 'TP / Close Price' : 'Harga TP / Tutup'}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={pipCalcExit}
+                        onChange={(e) => setPipCalcExit(e.target.value)}
+                        placeholder="cth: 3692.55"
+                        className="w-full px-3 py-2 rounded-lg bg-[#05070A] border border-[#243142] focus:border-[#00E676] focus:outline-none text-xs font-mono text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#05070A] border border-[#18202B] px-3.5 py-2.5">
+                    <div className="flex flex-wrap items-center gap-4 font-mono">
+                      <div>
+                        <div className="text-[10px] uppercase text-slate-500">
+                          {isNas ? 'Points' : 'Pips'}
+                        </div>
+                        <div className={`text-sm font-black ${!valid ? 'text-slate-500' : isWin ? 'text-[#00E676]' : 'text-rose-400'}`}>
+                          {valid ? `${pips >= 0 ? '+' : ''}${pips.toFixed(1)} ${isNas ? 'pts' : 'pips'}` : '—'}
+                        </div>
+                      </div>
+
+                      {isCent && (
+                        <div>
+                          <div className="text-[10px] uppercase text-amber-400/80">
+                            {lang === 'en' ? 'P/L (Cent)' : 'Untung / Rugi (Sen)'}
+                          </div>
+                          <div className={`text-sm font-black ${!valid ? 'text-slate-500' : isWin ? 'text-amber-300' : 'text-rose-400'}`}>
+                            {valid ? `${pnlCent >= 0 ? '+' : ''}${pnlCent.toFixed(2)} sen` : '—'}
+                          </div>
+                        </div>
+                      )}
+
+                      <div>
+                        <div className="text-[10px] uppercase text-slate-500">
+                          {lang === 'en' ? 'P/L (USD)' : 'Untung / Rugi ($)'}
+                        </div>
+                        <div className={`text-sm font-black ${!valid ? 'text-slate-500' : isWin ? 'text-[#00E676]' : 'text-rose-400'}`}>
+                          {valid ? `${pnlUsd >= 0 ? '+' : '-'}$${Math.abs(pnlUsd).toFixed(2)}` : '—'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={!valid}
+                        onClick={() => applyCalcToPnlForm('replace')}
+                        className="px-3 py-1.5 rounded-lg bg-[#00E676] text-[#05070A] font-bold text-xs hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        {lang === 'en' ? 'Fill P&L Form' : 'Isi Borang P&L'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!valid}
+                        onClick={() => applyCalcToPnlForm('add')}
+                        className="px-3 py-1.5 rounded-lg bg-[#121821] hover:bg-[#1B2430] border border-[#243142] text-slate-200 font-bold text-xs disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        {lang === 'en' ? '+ Add to Day' : '+ Tambah ke Hari Ini'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Monthly KPI Strip */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
