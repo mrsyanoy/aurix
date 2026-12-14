@@ -1,5 +1,14 @@
 import { PushApiContext, SessionControls } from './AccessGate';
 import { AgentCouncilPanel } from './AgentCouncilPanel';
+import { LsrHudStrip } from './LsrHudStrip';
+import {
+  DEFAULT_LSR_SETTINGS,
+  evaluateLSR,
+  mergeLsrSettings,
+  type LsrConfirmationMode,
+  type LsrResult,
+  type LsrSettings,
+} from './lsrEngine';
 import { NewsPlaybookPanel, getNextUpcomingNewsBadge } from './NewsPlaybookPanel';
 import { evaluateAgentCouncil } from './council';
 import { NAS100_CONFIG, type AssetId } from './feedTypes';
@@ -941,6 +950,9 @@ interface CandlestickChartProps {
   updatedAtMs: number;
   showEma: boolean;
   onToggleEma: () => void;
+  lsrResult: LsrResult;
+  lsrSettings: LsrSettings;
+  onUpdateLsrSettings: (patch: Partial<LsrSettings>) => void;
   lang: UiLang;
   tvSymbol?: string;
 }
@@ -972,6 +984,9 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
   updatedAtMs,
   showEma,
   onToggleEma,
+  lsrResult,
+  lsrSettings,
+  onUpdateLsrSettings,
   lang,
   tvSymbol = 'PEPPERSTONE:XAUUSD',
 }) => {
@@ -1178,14 +1193,15 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
     ctx.clip();
 
     // 3. H1 Confirmed BUY (Sky/Blue) & SELL (Rose/Red) Zones — Sleek TradingView Glass Style
+    const showSnrBands = lsrSettings.enableSNR && lsrSettings.showSNRZones;
     const placedZoneYs: number[] = [];
-    const orderedZones = zones
-      .slice()
-      .sort((a, b) => {
-        const aNear = a.id === nearestBuyZone?.id || a.id === nearestSellZone?.id ? 1 : 0;
-        const bNear = b.id === nearestBuyZone?.id || b.id === nearestSellZone?.id ? 1 : 0;
-        return bNear - aNear;
-      });
+    const orderedZones = showSnrBands
+      ? zones.slice().sort((a, b) => {
+          const aNear = a.id === nearestBuyZone?.id || a.id === nearestSellZone?.id ? 1 : 0;
+          const bNear = b.id === nearestBuyZone?.id || b.id === nearestSellZone?.id ? 1 : 0;
+          return bNear - aNear;
+        })
+      : [];
 
     for (const z of orderedZones) {
       const yTop = priceToY(z.priceHigh);
@@ -1274,9 +1290,95 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
       ctx.restore();
     }
 
-    // 5. BOS & CHoCH Structural Lines (Minimalist TradingView SMC Style + Collision Guard)
+    // 4. LSR Liquidity Levels (Active BSL/SSL + Swept dotted gray lines stopping at endedTime)
+    const tfMs = TF_DURATION_MS[timeframe];
     const firstVisTime = viewSlice.slice[0]?.time ?? 0;
     const lastVisTime = viewSlice.slice[n - 1]?.time ?? 0;
+
+    // 4a. Swept BSL/SSL levels (dotted gray stopping strictly at endedTime)
+    for (const lvl of lsrResult.sweptLevels) {
+      if (lvl.side === 'BSL' && !lsrSettings.showBSL) continue;
+      if (lvl.side === 'SSL' && !lsrSettings.showSSL) continue;
+      const endTime = lvl.endedTime ?? lvl.pivotTime;
+      if (endTime < firstVisTime || lvl.pivotTime > lastVisTime) continue;
+      const y = priceToY(lvl.price);
+      if (y < CHART_PAD.top || y > CHART_PAD.top + plotH) continue;
+
+      let startLocal = viewSlice.slice.findIndex((c) => c.time >= lvl.pivotTime);
+      if (startLocal < 0) startLocal = 0;
+      let endLocal = viewSlice.slice.findIndex((c) => c.time >= endTime);
+      if (endLocal < 0) endLocal = n - 1;
+      if (endLocal < startLocal) continue;
+
+      const x1 = idxToX(startLocal);
+      const x2 = idxToX(endLocal);
+
+      ctx.save();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(x1, y);
+      ctx.lineTo(x2, y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 4b. Active BSL & SSL levels with compact right-aligned glass pills
+    const activeLsrToDraw = [
+      ...(lsrSettings.showBSL ? lsrResult.activeBSL : []),
+      ...(lsrSettings.showSSL ? lsrResult.activeSSL : []),
+    ];
+    for (const lvl of activeLsrToDraw) {
+      const y = priceToY(lvl.price);
+      if (y < CHART_PAD.top || y > CHART_PAD.top + plotH) continue;
+
+      let startLocal = viewSlice.slice.findIndex((c) => c.time >= lvl.pivotTime);
+      if (startLocal < 0) startLocal = 0;
+      const x1 = idxToX(startLocal);
+      const x2 = CHART_PAD.left + plotW;
+      const isBsl = lvl.side === 'BSL';
+      const lineCol = isBsl ? 'rgba(245, 158, 11, 0.78)' : 'rgba(56, 189, 248, 0.78)';
+      const borderCol = isBsl ? 'rgba(245, 158, 11, 0.55)' : 'rgba(56, 189, 248, 0.55)';
+      const textCol = isBsl ? '#FCD34D' : '#7DD3FC';
+
+      ctx.save();
+      ctx.strokeStyle = lineCol;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(x1, y);
+      ctx.lineTo(x2, y);
+      ctx.stroke();
+      ctx.restore();
+
+      const label = `${lvl.side} · ${lvl.price.toFixed(2)}`;
+      ctx.font = '600 9px Inter, ui-monospace, monospace';
+      const tw = ctx.measureText(label).width;
+      const bw = tw + 12;
+      const bh = 15;
+      const bx = CHART_PAD.left + plotW - bw - 6;
+      const by = Math.max(CHART_PAD.top + 3, Math.min(CHART_PAD.top + plotH - bh - 3, y - bh / 2));
+
+      if (!placedZoneYs.some((py) => Math.abs(py - by) < bh + 3)) {
+        placedZoneYs.push(by);
+        ctx.save();
+        ctx.fillStyle = 'rgba(9, 13, 20, 0.9)';
+        ctx.strokeStyle = borderCol;
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 3);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = textCol;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, bx + 6, by + bh / 2 + 0.5);
+        ctx.restore();
+      }
+    }
+
+    // 5. BOS & CHoCH Structural Lines (Minimalist TradingView SMC Style + Collision Guard)
     const placedStructBoxes: Array<{ x: number; y: number; w: number; h: number }> = [];
 
     if (showStructure) {
@@ -1460,6 +1562,45 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
       ctx.fillText(text, bx + tw / 2, by + 8.5);
     }
 
+    // 9b. LSR Signal Markers (SSL BUY / BSL SELL / LSR+SNR)
+    for (const sig of lsrResult.signals) {
+      const localIdx = viewSlice.slice.findIndex((c) => Math.abs(c.time - sig.time) <= tfMs * 0.5);
+      if (localIdx < 0) continue;
+      const bar = viewSlice.slice[localIdx];
+      const cx = idxToX(localIdx);
+      const isBuy = sig.direction === 'BUY';
+      const label = sig.hasSnrConfluence ? 'LSR+SNR' : isBuy ? 'SSL BUY' : 'BSL SELL';
+      ctx.font = '700 8.5px Inter, ui-monospace, monospace';
+      const bw = ctx.measureText(label).width + 10;
+      const bh = 15;
+      const bx = Math.min(CHART_PAD.left + plotW - bw - 4, Math.max(CHART_PAD.left + 4, cx - bw / 2));
+      const rawBy = isBuy ? priceToY(bar.low) + 14 : priceToY(bar.high) - 14 - bh;
+      const by = Math.max(CHART_PAD.top + 4, Math.min(CHART_PAD.top + plotH - bh - 4, rawBy));
+
+      ctx.save();
+      ctx.fillStyle = sig.hasSnrConfluence
+        ? 'rgba(0, 230, 118, 0.2)'
+        : isBuy
+          ? 'rgba(56, 189, 248, 0.2)'
+          : 'rgba(244, 63, 94, 0.2)';
+      ctx.strokeStyle = sig.hasSnrConfluence
+        ? '#00E676'
+        : isBuy
+          ? '#38BDF8'
+          : '#FB7185';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = sig.hasSnrConfluence ? '#00E676' : isBuy ? '#7DD3FC' : '#FDA4AF';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, bx + bw / 2, by + bh / 2 + 0.5);
+      ctx.restore();
+    }
+
     // 10. Live Price Dashed Line
     const spotY = priceToY(currentPrice);
     if (spotY >= CHART_PAD.top && spotY <= CHART_PAD.top + plotH) {
@@ -1506,11 +1647,11 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
       ctx.fillText(priceVal.toFixed(2), CHART_PAD.left + plotW + 38, y);
     };
 
-    if (nearestSellZone) {
+    if (showSnrBands && nearestSellZone) {
       drawRightTag(nearestSellZone.priceHigh, '#DC2626', '#FFFFFF');
       drawRightTag(nearestSellZone.priceLow, '#991B1B', '#FFFFFF');
     }
-    if (nearestBuyZone) {
+    if (showSnrBands && nearestBuyZone) {
       drawRightTag(nearestBuyZone.priceHigh, '#2563EB', '#FFFFFF');
       drawRightTag(nearestBuyZone.priceLow, '#1E40AF', '#FFFFFF');
     }
@@ -1550,6 +1691,8 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
     currentPrice,
     showEma,
     showStructure,
+    lsrResult,
+    lsrSettings,
     hoverInfo,
     timeframe,
   ]);
@@ -1769,6 +1912,42 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
               }`}
             >
               BOS · CHoCH
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateLsrSettings({ showBSL: !lsrSettings.showBSL })}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                lsrSettings.showBSL
+                  ? 'bg-amber-500/15 border-amber-400/50 text-amber-300'
+                  : 'bg-[#121821] border-[#1E293B] text-slate-400 hover:text-white'
+              }`}
+            >
+              BSL
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateLsrSettings({ showSSL: !lsrSettings.showSSL })}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                lsrSettings.showSSL
+                  ? 'bg-sky-500/15 border-sky-400/50 text-sky-300'
+                  : 'bg-[#121821] border-[#1E293B] text-slate-400 hover:text-white'
+              }`}
+            >
+              SSL
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !(lsrSettings.enableSNR && lsrSettings.showSNRZones);
+                onUpdateLsrSettings({ enableSNR: next, showSNRZones: next });
+              }}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                lsrSettings.enableSNR && lsrSettings.showSNRZones
+                  ? 'bg-[#00E676]/15 border-[#00E676]/45 text-[#00E676]'
+                  : 'bg-[#121821] border-[#1E293B] text-slate-400 hover:text-white'
+              }`}
+            >
+              SNR
             </button>
             <div className="h-4 w-px bg-[#1E293B] mx-0.5 hidden sm:block" />
 
@@ -2019,6 +2198,22 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
   const [chartViewMode, setChartViewMode] = useState<ChartViewMode>('confluence');
   const [isAutoLive, setIsAutoLive] = useState<boolean>(true);
   const [showEma, setShowEma] = useState<boolean>(true);
+  const [lsrSettings, setLsrSettings] = useState<LsrSettings>(() => {
+    try {
+      const raw = safeStorageGet('aurix_lsr_settings', '');
+      if (!raw) return DEFAULT_LSR_SETTINGS;
+      return mergeLsrSettings(JSON.parse(raw));
+    } catch {
+      return DEFAULT_LSR_SETTINGS;
+    }
+  });
+  const updateLsrSettings = useCallback((patch: Partial<LsrSettings>) => {
+    setLsrSettings((prev) => mergeLsrSettings({ ...prev, ...patch }));
+  }, []);
+  useEffect(() => {
+    safeStorageSet('aurix_lsr_settings', JSON.stringify(lsrSettings));
+  }, [lsrSettings]);
+  const prevLsrAlertIdRef = useRef<string>('');
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [showAlerts, setShowAlerts] = useState<boolean>(false);
   const [soundAlertsEnabled, setSoundAlertsEnabled] = useState<boolean>(
@@ -2620,6 +2815,38 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
     [book, snapshot.candlesByTf, h1Zones, m15Structures, mtfTrends, config, snapshot.updatedAtMs]
   );
 
+  const lsrEvalCloseMs = book?.serverTime ?? snapshot.updatedAtMs;
+  const lsrHtfTrend = mtfTrends.find((m) => m.timeframe === 'H1')?.status;
+  const lsrExecTf: ChartTimeframe = timeframe === 'M5' ? 'M5' : 'M15';
+  const lsrExecCandles = snapshot.candlesByTf[lsrExecTf];
+  const lsrSnrZones = lsrSettings.enableSNR ? h1Zones : undefined;
+
+  const lsrResult = useMemo(
+    () =>
+      evaluateLSR(lsrExecCandles, lsrSettings, {
+        timeframe: lsrExecTf,
+        evalCloseMs: lsrEvalCloseMs,
+        snrZones: lsrSnrZones,
+        symbol: asset,
+        htfTrend: lsrHtfTrend,
+      }),
+    [lsrExecCandles, lsrSettings, lsrExecTf, lsrEvalCloseMs, lsrSnrZones, asset, lsrHtfTrend]
+  );
+
+  const chartLsrResult = useMemo(
+    () =>
+      timeframe === lsrExecTf
+        ? lsrResult
+        : evaluateLSR(activeTfCandles, lsrSettings, {
+            timeframe,
+            evalCloseMs: lsrEvalCloseMs,
+            snrZones: lsrSnrZones,
+            symbol: asset,
+            htfTrend: lsrHtfTrend,
+          }),
+    [timeframe, lsrExecTf, lsrResult, activeTfCandles, lsrSettings, lsrEvalCloseMs, lsrSnrZones, asset, lsrHtfTrend]
+  );
+
   const tradeLevels = useMemo(
     () => active?.levels ?? computeTradeLevels(aiState, snapshot.lastPrice, config),
     [active, aiState, snapshot.lastPrice, config]
@@ -3031,6 +3258,19 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
       'SL ' + active.levels.slPrice.toFixed(2) + ' · TP1 ' + active.levels.tp1Price.toFixed(2) +
         ' · ' + formatMytShort(active.timestampMs) + ' MYT');
   }, [active, dispatchAlert]);
+
+  useEffect(() => {
+    const sig = lsrResult.latestSignal;
+    if (!sig || lsrResult.status === 'WAIT' || prevLsrAlertIdRef.current === sig.id) return;
+    prevLsrAlertIdRef.current = sig.id;
+    if (safeStorageGet('aurix_last_lsr_alert') === sig.id) return;
+    safeStorageSet('aurix_last_lsr_alert', sig.id);
+    dispatchAlert(
+      sig.direction,
+      `AURIX LSR · ${sig.setupType} (${lsrExecTf})`,
+      `${sig.sweptLevelSide} ${sig.sweptLevelPrice.toFixed(2)} · ${sig.confirmationType} · Spot ${sig.price.toFixed(2)}`,
+    );
+  }, [lsrResult.latestSignal, lsrResult.status, lsrExecTf, dispatchAlert]);
 
   const lotCalc = useMemo(() => {
     const capital = Number(lotCapitalInput);
@@ -4076,6 +4316,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           {/* LEFT / MAIN COLUMN: Interactive Chart + Active H1 Zones */}
           <div className="lg:col-span-8 space-y-4">
+            <LsrHudStrip result={lsrResult} timeframe={lsrExecTf} />
             <InteractiveCandlestickChart
               candles={activeTfCandles}
               timeframe={timeframe}
@@ -4095,6 +4336,9 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               updatedAtMs={snapshot.updatedAtMs}
               showEma={showEma}
               onToggleEma={() => setShowEma((v) => !v)}
+              lsrResult={chartLsrResult}
+              lsrSettings={lsrSettings}
+              onUpdateLsrSettings={updateLsrSettings}
               lang={lang}
               tvSymbol={asset === 'NAS100' ? 'PEPPERSTONE:NAS100' : 'PEPPERSTONE:XAUUSD'}
             />
@@ -6723,6 +6967,107 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                   }
                   className="w-full accent-[#00E676] cursor-pointer"
                 />
+              </div>
+
+              <div className="bg-[#080B0F] border border-[#1B2430] rounded-lg p-3 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-white font-semibold flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-[#00E676]" />
+                    LSR Engine Settings
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLsrSettings(DEFAULT_LSR_SETTINGS)}
+                    className="text-[10px] font-mono text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <label className="space-y-1 text-[10px] text-slate-400">
+                    <span>Swing Len</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={50}
+                      value={lsrSettings.swingLen}
+                      onChange={(e) => updateLsrSettings({ swingLen: Number(e.target.value) })}
+                      className="w-full rounded-md bg-[#05070A] border border-[#243142] px-2 py-1 font-mono text-white text-xs focus:outline-none focus:border-[#00E676]"
+                    />
+                  </label>
+                  <label className="space-y-1 text-[10px] text-slate-400">
+                    <span>Max Levels</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={lsrSettings.maxLevels}
+                      onChange={(e) => updateLsrSettings({ maxLevels: Number(e.target.value) })}
+                      className="w-full rounded-md bg-[#05070A] border border-[#243142] px-2 py-1 font-mono text-white text-xs focus:outline-none focus:border-[#00E676]"
+                    />
+                  </label>
+                  <label className="space-y-1 text-[10px] text-slate-400">
+                    <span>Cooldown Bars</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={lsrSettings.cooldownBars}
+                      onChange={(e) => updateLsrSettings({ cooldownBars: Number(e.target.value) })}
+                      className="w-full rounded-md bg-[#05070A] border border-[#243142] px-2 py-1 font-mono text-white text-xs focus:outline-none focus:border-[#00E676]"
+                    />
+                  </label>
+                </div>
+
+                <label className="block space-y-1 text-[10px] text-slate-400">
+                  <span>Confirmation Mode</span>
+                  <select
+                    value={lsrSettings.confirmationMode}
+                    onChange={(e) =>
+                      updateLsrSettings({
+                        confirmationMode: e.target.value as LsrConfirmationMode,
+                      })
+                    }
+                    className="w-full rounded-md bg-[#05070A] border border-[#243142] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#00E676]"
+                  >
+                    <option value="engulfing_or_rejection">Engulfing or Rejection</option>
+                    <option value="engulfing">Engulfing</option>
+                    <option value="rejection">Rejection</option>
+                    <option value="reclaim_only">Reclaim Only</option>
+                  </select>
+                </label>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      ['useEMA', 'EMA 50'],
+                      ['useRSI', 'RSI 14'],
+                      ['enableBuy', 'Enable BUY'],
+                      ['enableSell', 'Enable SELL'],
+                      ['showBSL', 'Show BSL'],
+                      ['showSSL', 'Show SSL'],
+                      ['enableSNR', 'Enable SNR'],
+                      ['showSNRZones', 'SNR Zones'],
+                    ] as const
+                  ).map(([key, label]) => {
+                    const active = lsrSettings[key];
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => updateLsrSettings({ [key]: !active })}
+                        className={`py-1.5 px-2 rounded-md text-[10px] font-semibold border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#00E676]/15 border-[#00E676]/50 text-[#00E676]'
+                            : 'bg-[#05070A] border-[#1E293B] text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="bg-[#080B0F] border border-[#00E676]/30 rounded-lg p-3 space-y-2.5">
