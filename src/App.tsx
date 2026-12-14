@@ -2045,9 +2045,14 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
   const [pnlPipsInput, setPnlPipsInput] = useState<string>('');
   const [pnlTradesInput, setPnlTradesInput] = useState<string>('1');
   const [pnlNoteInput, setPnlNoteInput] = useState<string>('');
-  const [lotCapitalInput, setLotCapitalInput] = useState<string>('1000');
+  const [lotAccountMode, setLotAccountMode] = useState<'standard' | 'cent'>(() =>
+    safeStorageGet('aurix_lot_acct_mode', 'standard') === 'cent' ? 'cent' : 'standard'
+  );
+  const [lotCapitalInput, setLotCapitalInput] = useState<string>(() =>
+    safeStorageGet('aurix_lot_acct_mode', 'standard') === 'cent' ? '2400' : '1000'
+  );
   const [lotRiskTier, setLotRiskTier] = useState<RiskTierId>('medium');
-  const [lotSlPips, setLotSlPips] = useState<number>(30);
+  const [lotSlPips, setLotSlPips] = useState<number>(40);
   const [periodFilter, setPeriodFilter] = useState<HistoryPeriodFilter>('Semua');
   const [directionFilter, setDirectionFilter] = useState<'Semua' | SignalDirection>('Semua');
 
@@ -2856,43 +2861,73 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
   const lotCalc = useMemo(() => {
     const capital = Number(lotCapitalInput);
     const tier = RISK_TIERS.find((r) => r.id === lotRiskTier) ?? RISK_TIERS[1];
-    const usdPerPipPerLot = Math.max(0.1, config.usdPerPip * 100); // 1.00 XAUUSD lot = 100 oz -> $10/pip when 1 pip = $0.10
+    const isCent = lotAccountMode === 'cent';
+    // Standard XAUUSD: 1.00 lot = $10/pip. Cent XAUUSD: 1.00 cent lot = 10 sen/pip ($0.10/pip).
+    const unitPerPipPerLot = isCent ? 10 : Math.max(0.1, config.usdPerPip * 100);
     const sl = Math.max(5, lotSlPips);
+    const rr2Pips = sl * 2;
     if (!Number.isFinite(capital) || capital <= 0) {
       return {
         valid: false,
+        isCent,
         capital: 0,
         tier,
+        riskUnits: 0,
         riskUsd: 0,
+        dailyLimitUnits: 0,
+        dailyLimitUsd: 0,
         recommendedLot: 0,
+        unitPerPipActual: 0,
         usdPerPipActual: 0,
+        rr2Pips,
+        rr2Units: 0,
+        rr2Usd: 0,
+        tp1Units: 0,
+        tp2Units: 0,
+        tp3Units: 0,
         tp1Usd: 0,
         tp2Usd: 0,
         tp3Usd: 0,
-        tierLots: RISK_TIERS.map((r) => ({ ...r, lot: 0, riskUsd: 0 })),
+        tierLots: RISK_TIERS.map((r) => ({ ...r, lot: 0, riskUnits: 0, riskUsd: 0 })),
       };
     }
+    const toUsd = (units: number) => (isCent ? units / 100 : units);
     const calcForPct = (pct: number) => {
-      const riskUsd = (capital * pct) / 100;
-      const rawLot = riskUsd / (sl * usdPerPipPerLot);
+      const riskUnits = (capital * pct) / 100;
+      const rawLot = riskUnits / (sl * unitPerPipPerLot);
       const lot = Math.floor(rawLot * 100) / 100;
-      return { riskUsd, lot };
+      return { riskUnits, riskUsd: toUsd(riskUnits), lot };
     };
-    const active = calcForPct(tier.pct);
-    const usdPerPipActual = active.lot * usdPerPipPerLot;
+    const activeTier = calcForPct(tier.pct);
+    const unitPerPipActual = activeTier.lot * unitPerPipPerLot;
+    const rr2Units = unitPerPipActual * rr2Pips;
+    const tp1Units = unitPerPipActual * tradeLevels.tp1Pips;
+    const tp2Units = unitPerPipActual * tradeLevels.tp2Pips;
+    const tp3Units = unitPerPipActual * tradeLevels.tp3Pips;
     return {
       valid: true,
+      isCent,
       capital,
       tier,
-      riskUsd: active.riskUsd,
-      recommendedLot: active.lot,
-      usdPerPipActual,
-      tp1Usd: usdPerPipActual * tradeLevels.tp1Pips,
-      tp2Usd: usdPerPipActual * tradeLevels.tp2Pips,
-      tp3Usd: usdPerPipActual * tradeLevels.tp3Pips,
+      riskUnits: activeTier.riskUnits,
+      riskUsd: activeTier.riskUsd,
+      dailyLimitUnits: activeTier.riskUnits * 2,
+      dailyLimitUsd: activeTier.riskUsd * 2,
+      recommendedLot: activeTier.lot,
+      unitPerPipActual,
+      usdPerPipActual: toUsd(unitPerPipActual),
+      rr2Pips,
+      rr2Units,
+      rr2Usd: toUsd(rr2Units),
+      tp1Units,
+      tp2Units,
+      tp3Units,
+      tp1Usd: toUsd(tp1Units),
+      tp2Usd: toUsd(tp2Units),
+      tp3Usd: toUsd(tp3Units),
       tierLots: RISK_TIERS.map((r) => ({ ...r, ...calcForPct(r.pct) })),
     };
-  }, [lotCapitalInput, lotRiskTier, lotSlPips, config.usdPerPip, tradeLevels.tp1Pips, tradeLevels.tp2Pips, tradeLevels.tp3Pips]);
+  }, [lotCapitalInput, lotRiskTier, lotSlPips, lotAccountMode, config.usdPerPip, tradeLevels.tp1Pips, tradeLevels.tp2Pips, tradeLevels.tp3Pips]);
 
   const activeMtfReason = useMemo(
     () => (selectedMtfDetail ? mtfTrends.find((t) => t.timeframe === selectedMtfDetail) ?? null : null),
@@ -4478,7 +4513,23 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                   </h2>
                 </div>
                 <p className="text-xs sm:text-sm text-slate-400 max-w-2xl">
-                  {lang === 'en' ? (
+                  {lotAccountMode === 'cent' ? (
+                    lang === 'en' ? (
+                      <>
+                        Cent Account mode: enter capital in <strong className="text-white">cents</strong> (e.g.{' '}
+                        <strong className="text-[#00E676]">2400¢ = $24</strong>). Uses{' '}
+                        <strong className="text-white">{lotSlPips}-pip SL</strong> &amp;{' '}
+                        <strong className="text-[#00E676]">2:1 R:R ({lotSlPips * 2}-pip TP)</strong> (1.00 cent lot = 10¢/pip).
+                      </>
+                    ) : (
+                      <>
+                        Mod Akaun Sen: masukkan modal dalam <strong className="text-white">sen</strong> (cth:{' '}
+                        <strong className="text-[#00E676]">2400 sen = $24</strong>). Menggunakan{' '}
+                        <strong className="text-white">SL {lotSlPips} pip</strong> &amp;{' '}
+                        <strong className="text-[#00E676]">R:R 2:1 (TP {lotSlPips * 2} pip)</strong> (1.00 lot sen = 10 sen/pip).
+                      </>
+                    )
+                  ) : lang === 'en' ? (
                     <>
                       Calculate the exact lot size to use based on your account capital and risk tolerance.
                       Formula uses a strict <strong className="text-white">{lotSlPips}-pip Stop Loss</strong>{' '}
@@ -4494,21 +4545,52 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                 </p>
               </div>
 
-              <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#080B0F] border border-[#1B2430]">
-                {[30, 60].map((slVal) => (
-                  <button
-                    key={slVal}
-                    type="button"
-                    onClick={() => setLotSlPips(slVal)}
-                    className={`px-3 py-1 rounded-md text-xs font-mono font-bold transition-colors cursor-pointer ${
-                      lotSlPips === slVal
-                        ? 'bg-[#00E676] text-[#05070A]'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    SL {slVal} pip
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Account Mode Toggle: Standard USD vs Cent Account */}
+                <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#080B0F] border border-[#1B2430]">
+                  {(
+                    [
+                      { id: 'standard', label: 'Standard ($)' },
+                      { id: 'cent', label: lang === 'en' ? 'Cent (¢)' : 'Akaun Sen (¢)' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setLotAccountMode(m.id);
+                        safeStorageSet('aurix_lot_acct_mode', m.id);
+                        if (m.id === 'cent' && Number(lotCapitalInput) === 1000) setLotCapitalInput('2400');
+                        if (m.id === 'standard' && Number(lotCapitalInput) === 2400) setLotCapitalInput('1000');
+                      }}
+                      className={`px-3 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                        lotAccountMode === m.id
+                          ? 'bg-[#00E676] text-[#05070A]'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* SL Pips Selector */}
+                <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#080B0F] border border-[#1B2430]">
+                  {[30, 40, 60].map((slVal) => (
+                    <button
+                      key={slVal}
+                      type="button"
+                      onClick={() => setLotSlPips(slVal)}
+                      className={`px-3 py-1 rounded-md text-xs font-mono font-bold transition-colors cursor-pointer ${
+                        lotSlPips === slVal
+                          ? 'bg-[#00E676] text-[#05070A]'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      SL {slVal}p
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -4520,20 +4602,26 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                     htmlFor="smart-lot-capital"
                     className="block text-[11px] font-bold uppercase tracking-wider text-slate-400"
                   >
-                    {lang === 'en' ? 'ACCOUNT CAPITAL ($)' : 'MODAL AKAUN ($)'}
+                    {lotAccountMode === 'cent'
+                      ? lang === 'en'
+                        ? `CENT CAPITAL (¢) — ≈ $${(Number(lotCapitalInput || 0) / 100).toFixed(2)} USD`
+                        : `MODAL AKAUN SEN (¢) — ≈ $${(Number(lotCapitalInput || 0) / 100).toFixed(2)} USD`
+                      : lang === 'en'
+                        ? 'ACCOUNT CAPITAL ($)'
+                        : 'MODAL AKAUN ($)'}
                   </label>
                   <input
                     id="smart-lot-capital"
                     type="number"
                     min="0"
-                    step="10"
+                    step={lotAccountMode === 'cent' ? '100' : '10'}
                     value={lotCapitalInput}
                     onChange={(e) => setLotCapitalInput(e.target.value)}
-                    placeholder="1000"
+                    placeholder={lotAccountMode === 'cent' ? '2400' : '1000'}
                     className="w-full px-3.5 py-2.5 rounded-lg bg-[#05070A] border border-[#243142] focus:border-[#00E676] focus:outline-none text-white font-mono text-base"
                   />
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    {[100, 300, 500, 1000, 5000].map((amt) => (
+                    {(lotAccountMode === 'cent' ? [1000, 2400, 5000, 10000, 25000] : [100, 300, 500, 1000, 5000]).map((amt) => (
                       <button
                         key={amt}
                         type="button"
@@ -4544,7 +4632,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                             : 'bg-[#0D131B] border-[#1E293B] text-slate-400 hover:text-white'
                         }`}
                       >
-                        ${amt.toLocaleString()}
+                        {lotAccountMode === 'cent' ? `${amt.toLocaleString()}¢ ($${amt / 100})` : `$${amt.toLocaleString()}`}
                       </button>
                     ))}
                   </div>
@@ -4574,7 +4662,13 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                 {/* Recommended Lot Size Display Box */}
                 <div className="rounded-xl p-5 bg-[#05070A] border border-[#00E676]/40 text-center space-y-1.5 shadow-[0_0_24px_rgba(0,230,118,0.08)]">
                   <div className="text-[11px] font-bold uppercase tracking-widest text-[#00E676]">
-                    {lang === 'en' ? 'RECOMMENDED LOT SIZE' : 'SAIZ LOT DISYORKAN'}
+                    {lotAccountMode === 'cent'
+                      ? lang === 'en'
+                        ? 'RECOMMENDED CENT LOT'
+                        : 'SAIZ LOT SEN DISYORKAN'
+                      : lang === 'en'
+                        ? 'RECOMMENDED LOT SIZE'
+                        : 'SAIZ LOT DISYORKAN'}
                   </div>
                   <div className="text-4xl sm:text-5xl font-black font-mono text-white tracking-tight">
                     {lotCalc.recommendedLot.toFixed(2)}
@@ -4588,11 +4682,23 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                         ? lang === 'en'
                           ? `Capital too small for ${lotSlPips}-pip SL at ${lotCalc.tier.pct}% risk (min 0.01 lot).`
                           : `Modal terlalu kecil untuk SL ${lotSlPips} pip pada risiko ${lotCalc.tier.pct}% (min 0.01 lot).`
-                        : lang === 'en'
-                          ? `Max risk $${lotCalc.riskUsd.toFixed(2)} (${lotCalc.tier.pct}%) · $${lotCalc.usdPerPipActual.toFixed(2)}/pip`
-                          : `Risiko maks $${lotCalc.riskUsd.toFixed(2)} (${lotCalc.tier.pct}%) · $${lotCalc.usdPerPipActual.toFixed(2)}/pip`}
+                        : lotCalc.isCent
+                          ? lang === 'en'
+                            ? `Max risk ${Math.round(lotCalc.riskUnits)}¢ ($${lotCalc.riskUsd.toFixed(2)} · ${lotCalc.tier.pct}%) · ${lotCalc.unitPerPipActual.toFixed(1)}¢/pip`
+                            : `Risiko maks ${Math.round(lotCalc.riskUnits)} sen ($${lotCalc.riskUsd.toFixed(2)} · ${lotCalc.tier.pct}%) · ${lotCalc.unitPerPipActual.toFixed(1)} sen/pip`
+                          : lang === 'en'
+                            ? `Max risk $${lotCalc.riskUsd.toFixed(2)} (${lotCalc.tier.pct}%) · $${lotCalc.usdPerPipActual.toFixed(2)}/pip`
+                            : `Risiko maks $${lotCalc.riskUsd.toFixed(2)} (${lotCalc.tier.pct}%) · $${lotCalc.usdPerPipActual.toFixed(2)}/pip`}
                   </div>
                 </div>
+
+                {lotCalc.tier.pct >= 10 && (
+                  <div className="rounded-lg bg-amber-500/10 border border-amber-500/35 px-3 py-2 text-[11px] text-amber-200">
+                    {lang === 'en'
+                      ? `Risk Guardian: 10% risk per trade means 2 consecutive SLs = -20% (-$${lotCalc.dailyLimitUsd.toFixed(2)}). Stop trading for the day if Daily Loss Limit is hit.`
+                      : `Risk Guardian: Risiko 10% setiap entry bermaksud 2 SL berturut-turut = -20% (-$${lotCalc.dailyLimitUsd.toFixed(2)}). Wajib berhenti hari itu jika Had Kerugian Harian tercapai.`}
+                  </div>
+                )}
               </div>
 
               {/* Right Breakdown & Tier Comparison */}
@@ -4622,7 +4728,9 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                             {item.lot.toFixed(2)}
                           </div>
                           <div className="text-[11px] font-mono text-slate-400 mt-0.5">
-                            {lang === 'en' ? 'Risk' : 'Risiko'}: ${item.riskUsd.toFixed(2)}
+                            {lotCalc.isCent
+                              ? `${Math.round(item.riskUnits)}¢ ($${item.riskUsd.toFixed(2)})`
+                              : `${lang === 'en' ? 'Risk' : 'Risiko'}: $${item.riskUsd.toFixed(2)}`}
                           </div>
                         </button>
                       );
@@ -4630,11 +4738,64 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                   </div>
                 </div>
 
+                {/* Risk Guardian: 2:1 R:R Target & Daily Loss Guard (2 SL) */}
+                <div className="bg-[#080B0F] border border-[#00E676]/30 rounded-xl p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold uppercase tracking-wider text-[#00E676]">
+                      {lang === 'en' ? 'Risk Guardian · 2:1 R:R & Daily Limit' : 'Risk Guardian · Sasaran R:R 2:1 & Had Harian'}
+                    </div>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#00E676]/15 text-[#00E676]">
+                      Breakeven 33.3%
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 font-mono">
+                    <div className="rounded-lg p-3 bg-rose-500/10 border border-rose-500/35">
+                      <div className="text-[10px] text-rose-300 font-bold">
+                        {lang === 'en' ? `1× SL (-${lotSlPips}p)` : `1× SL (-${lotSlPips}p)`}
+                      </div>
+                      <div className="text-sm font-black text-white mt-1">
+                        {lotCalc.isCent
+                          ? `-${Math.round(lotCalc.unitPerPipActual * lotSlPips)}¢`
+                          : `-$${(lotCalc.usdPerPipActual * lotSlPips).toFixed(2)}`}
+                      </div>
+                      {lotCalc.isCent && (
+                        <div className="text-[10px] text-rose-300/80">
+                          -${(lotCalc.usdPerPipActual * lotSlPips).toFixed(2)} USD
+                        </div>
+                      )}
+                    </div>
+                    <div className="rounded-lg p-3 bg-[#00E676]/12 border border-[#00E676]/45">
+                      <div className="text-[10px] text-[#00E676] font-bold">
+                        TP 2:1 (+{lotCalc.rr2Pips}p)
+                      </div>
+                      <div className="text-sm font-black text-white mt-1">
+                        {lotCalc.isCent ? `+${Math.round(lotCalc.rr2Units)}¢` : `+$${lotCalc.rr2Usd.toFixed(2)}`}
+                      </div>
+                      {lotCalc.isCent && (
+                        <div className="text-[10px] text-[#00E676]/85">+${lotCalc.rr2Usd.toFixed(2)} USD</div>
+                      )}
+                    </div>
+                    <div className="rounded-lg p-3 bg-amber-500/10 border border-amber-500/35">
+                      <div className="text-[10px] text-amber-300 font-bold">
+                        {lang === 'en' ? 'Daily Stop (2 SL)' : 'Had Harian (2 SL)'}
+                      </div>
+                      <div className="text-sm font-black text-white mt-1">
+                        {lotCalc.isCent
+                          ? `-${Math.round(lotCalc.dailyLimitUnits)}¢`
+                          : `-$${lotCalc.dailyLimitUsd.toFixed(2)}`}
+                      </div>
+                      {lotCalc.isCent && (
+                        <div className="text-[10px] text-amber-300/80">-${lotCalc.dailyLimitUsd.toFixed(2)} USD</div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="bg-[#080B0F] border border-[#1B2430] rounded-xl p-4 space-y-3">
                   <div className="text-xs font-bold uppercase tracking-wider text-slate-300">
                     {lang === 'en'
-                      ? 'Projected Payout at Recommended Lot'
-                      : 'Unjuran Pulangan pada Lot Disyorkan'}
+                      ? 'Projected Payout at Signal TP1 / TP2 / TP3'
+                      : 'Unjuran Pulangan pada TP1 / TP2 / TP3 Isyarat'}
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono">
                     <div className="rounded-lg p-3 bg-rose-500/10 border border-rose-500/35">
