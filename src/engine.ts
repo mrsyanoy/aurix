@@ -1,4 +1,4 @@
-export type ChartTimeframe = 'M5' | 'M15' | 'M30' | 'H1';
+export type ChartTimeframe = 'M5' | 'M15' | 'M30' | 'H1' | 'H4';
 export type TrendTimeframe = 'M5' | 'M15' | 'M30' | 'H1' | 'H4';
 export type TrendStatus = 'BULL' | 'BEAR' | 'RANGE';
 export type SignalStatus = 'WAIT' | 'BUY' | 'SELL';

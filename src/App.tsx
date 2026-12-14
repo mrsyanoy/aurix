@@ -950,6 +950,7 @@ const TV_INTERVAL_MAP: Record<ChartTimeframe, string> = {
   M15: '15',
   M30: '30',
   H1: '60',
+  H4: '240',
 };
 
 const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
@@ -1339,14 +1340,14 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
       }
     }
 
-    // 6. Candlesticks (Crisp TradingView proportions)
-    const candleW = Math.max(3, Math.min(12, stepX * 0.64));
+    // 6. Candlesticks (Crisp TradingView proportions — clear bodies even on tight M5/M15 ticks)
+    const candleW = Math.max(4, Math.min(13, stepX * 0.68));
     for (let i = 0; i < n; i++) {
       const c = viewSlice.slice[i];
       const cx = idxToX(i);
       const isBull = c.close >= c.open;
       const bodyColor = isBull ? '#00E676' : '#F43F5E';
-      const wickColor = isBull ? 'rgba(0, 230, 118, 0.82)' : 'rgba(244, 63, 94, 0.82)';
+      const wickColor = isBull ? 'rgba(0, 230, 118, 0.88)' : 'rgba(244, 63, 94, 0.88)';
 
       const yHigh = priceToY(c.high);
       const yLow = priceToY(c.low);
@@ -1354,16 +1355,17 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
       const yClose = priceToY(c.close);
 
       ctx.strokeStyle = wickColor;
-      ctx.lineWidth = 1;
+      ctx.lineWidth = 1.25;
       ctx.beginPath();
       ctx.moveTo(cx, yHigh);
       ctx.lineTo(cx, yLow);
       ctx.stroke();
 
-      const bodyTop = Math.min(yOpen, yClose);
-      const bodyH = Math.max(1.5, Math.abs(yClose - yOpen));
+      const rawBodyH = Math.abs(yClose - yOpen);
+      const bodyH = Math.max(2.5, rawBodyH);
+      const bodyTop = rawBodyH < 2.5 ? (yOpen + yClose) / 2 - bodyH / 2 : Math.min(yOpen, yClose);
       ctx.fillStyle = bodyColor;
-      if (candleW >= 5 && bodyH >= 3) {
+      if (candleW >= 5) {
         ctx.beginPath();
         ctx.roundRect(cx - candleW / 2, bodyTop, candleW, bodyH, 1);
         ctx.fill();
@@ -1686,7 +1688,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
     setYOffset(0);
   };
 
-  const timeframes: ChartTimeframe[] = ['M5', 'M15', 'M30', 'H1'];
+  const timeframes: ChartTimeframe[] = ['M5', 'M15', 'M30', 'H1', 'H4'];
   const tvIframeSrc = `https://s.tradingview.com/widgetembed/?symbol=${encodeURIComponent(
     tvSymbol
   )}&interval=${TV_INTERVAL_MAP[timeframe]}&hidesidetoolbar=0&symboledit=1&saveimage=1&toolbarbg=06090d&theme=dark&style=1&timezone=Asia%2FKuala_Lumpur&withdateranges=1&hideideas=1&locale=en`;
