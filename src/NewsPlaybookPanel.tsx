@@ -1,10 +1,13 @@
 import React, { useMemo } from 'react';
-import { Clock, Newspaper, ShieldAlert, TrendingDown, TrendingUp } from 'lucide-react';
+import { CheckCircle2, Clock, Layers, Newspaper, ShieldAlert, TrendingDown, TrendingUp, AlertTriangle, MinusCircle } from 'lucide-react';
 import type { EconomicRelease } from '../worker/news';
+import type { AgentCouncilResult } from './council';
 import type { PriceZone } from './engine';
 import type { AssetId } from './feedTypes';
 import {
   buildNewsPlaybooks,
+  type ConfluenceFactorState,
+  type ConfluenceOverallState,
   type NewsBiasLean,
   type NewsCategory,
   type NewsPlaybook,
@@ -16,16 +19,22 @@ export {
   computeCountdown,
   detectNewsCategory,
   formatMytPlaybookTime,
+  getNextUpcomingNewsBadge,
   isInverseUsdIndicator,
   parseNumericValue,
 } from './newsPlaybook';
 export type {
   BuildNewsPlaybooksInput,
+  ConfluenceFactorState,
+  ConfluenceOverallState,
   NewsBiasLean,
   NewsCategory,
+  NewsConfluenceFactor,
+  NewsConfluenceSummary,
   NewsCountdownState,
   NewsPlaybook,
   NewsScenarioBox,
+  NextNewsBadge,
 } from './newsPlaybook';
 
 export interface NewsPlaybookPanelProps {
@@ -39,6 +48,7 @@ export interface NewsPlaybookPanelProps {
   h1Ema50: number | null;
   dailyDeltaPct: number;
   asset: AssetId;
+  council?: AgentCouncilResult | null;
   lang: 'bm' | 'en' | string;
   nowMs?: number;
 }
@@ -134,6 +144,28 @@ const ScenarioBox: React.FC<{ box: NewsScenarioBox; isEn: boolean }> = ({ box, i
   );
 };
 
+function getConfluenceOverallStyles(status: ConfluenceOverallState): string {
+  switch (status) {
+    case 'STRONG':
+      return 'bg-[#00E676]/15 text-[#00E676] border-[#00E676]/40';
+    case 'MODERATE':
+      return 'bg-amber-500/15 text-amber-300 border-amber-500/40';
+    case 'CONFLICT':
+      return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+  }
+}
+
+function getFactorStyles(state: ConfluenceFactorState): string {
+  switch (state) {
+    case 'ALIGNED':
+      return 'bg-[#00E676]/[0.05] border-[#00E676]/25 text-slate-200';
+    case 'CONFLICT':
+      return 'bg-rose-500/[0.06] border-rose-500/25 text-slate-200';
+    case 'NEUTRAL':
+      return 'bg-[#0D131C] border-[#1B2430] text-slate-300';
+  }
+}
+
 export const NewsPlaybookPanel: React.FC<NewsPlaybookPanelProps> = ({
   events,
   source,
@@ -144,6 +176,7 @@ export const NewsPlaybookPanel: React.FC<NewsPlaybookPanelProps> = ({
   h1Ema50,
   dailyDeltaPct,
   asset,
+  council = null,
   lang,
   nowMs,
 }) => {
@@ -160,9 +193,10 @@ export const NewsPlaybookPanel: React.FC<NewsPlaybookPanelProps> = ({
         h1Ema50,
         dailyDeltaPct,
         asset,
+        council,
         nowMs: effectiveNowMs,
       }),
-    [events, nearestSellZone, nearestBuyZone, lastPrice, h1Ema50, dailyDeltaPct, asset, effectiveNowMs]
+    [events, nearestSellZone, nearestBuyZone, lastPrice, h1Ema50, dailyDeltaPct, asset, council, effectiveNowMs]
   );
 
   const assetCode = asset === 'NAS100' ? 'NAS100' : 'XAUUSD';
@@ -321,6 +355,43 @@ export const NewsPlaybookPanel: React.FC<NewsPlaybookPanelProps> = ({
                       className={`h-full rounded-full transition-all duration-300 ${leanStyles.bar}`}
                       style={{ width: `${pb.confidencePct}%` }}
                     />
+                  </div>
+                </div>
+
+                {/* Live Confluence Strip */}
+                <div className="rounded-lg border border-[#182230] bg-[#0B1018] p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-slate-300">
+                      <Layers className="w-3.5 h-3.5 text-sky-400" />
+                      {isEn ? 'News + Technical Confluence' : 'Confluence News + Teknikal'}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold uppercase tracking-wider ${getConfluenceOverallStyles(pb.confluence.status)}`}
+                    >
+                      {isEn ? pb.confluence.badgeEn : pb.confluence.badgeBm}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {pb.confluence.factors.map((f) => (
+                      <div
+                        key={f.id}
+                        className={`rounded-md border px-2.5 py-1.5 space-y-0.5 ${getFactorStyles(f.state)}`}
+                      >
+                        <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          {f.state === 'ALIGNED' ? (
+                            <CheckCircle2 className="w-3 h-3 text-[#00E676] shrink-0" />
+                          ) : f.state === 'CONFLICT' ? (
+                            <AlertTriangle className="w-3 h-3 text-rose-400 shrink-0" />
+                          ) : (
+                            <MinusCircle className="w-3 h-3 text-slate-500 shrink-0" />
+                          )}
+                          <span className="truncate">{isEn ? f.labelEn : f.labelBm}</span>
+                        </div>
+                        <div className="text-[11px] font-mono font-semibold text-white truncate">
+                          {isEn ? f.detailEn : f.detailBm}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
 

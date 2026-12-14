@@ -1,6 +1,6 @@
 import { PushApiContext, SessionControls } from './AccessGate';
 import { AgentCouncilPanel } from './AgentCouncilPanel';
-import { NewsPlaybookPanel } from './NewsPlaybookPanel';
+import { NewsPlaybookPanel, getNextUpcomingNewsBadge } from './NewsPlaybookPanel';
 import { evaluateAgentCouncil } from './council';
 import { NAS100_CONFIG, type AssetId } from './feedTypes';
 import { useLiveBook } from './liveFeed';
@@ -2947,6 +2947,15 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
     ? Math.max(zone.priceLow - snapshot.lastPrice, snapshot.lastPrice - zone.priceHigh, 0) / config.usdPerPip
     : 0;
 
+  const nextNewsBadge = useMemo(
+    () =>
+      getNextUpcomingNewsBadge(
+        book?.news?.events ?? [],
+        book?.serverTime ?? snapshot.updatedAtMs
+      ),
+    [book?.news?.events, book?.serverTime, snapshot.updatedAtMs]
+  );
+
   const councilResult = useMemo(
     () =>
       book?.council ??
@@ -3396,6 +3405,18 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                       {!sidebarCollapsed && item.id === 'history' && (
                         <span className="ml-auto px-1.5 py-0.5 rounded bg-[#141C26] text-slate-300 font-mono text-[10px] font-bold">
                           {signalHistory.length}
+                        </span>
+                      )}
+                      {!sidebarCollapsed && item.id === 'news-ai' && nextNewsBadge && (
+                        <span
+                          title={nextNewsBadge.title}
+                          className={`ml-auto px-1.5 py-0.5 rounded font-mono text-[10px] font-bold tracking-tight border ${
+                            nextNewsBadge.isSoon
+                              ? 'bg-rose-500/20 text-rose-300 border-rose-500/45'
+                              : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                          }`}
+                        >
+                          {lang === 'en' ? nextNewsBadge.labelEn : nextNewsBadge.labelBm}
                         </span>
                       )}
                     </button>
@@ -5172,6 +5193,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
             h1Ema50={mtfTrends.find((t) => t.timeframe === 'H1')?.ema50 ?? null}
             dailyDeltaPct={dailyDeltaPct}
             asset={asset}
+            council={councilResult}
             lang={lang}
             nowMs={book?.serverTime ?? snapshot.updatedAtMs}
           />
