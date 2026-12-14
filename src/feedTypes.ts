@@ -1,6 +1,7 @@
 import type { AIEngineResult, EngineConfig, FeedSnapshot, SignalRecord } from './engine';
 import type { LiveSignal } from '../worker/strategy';
 import type { EconomicRelease } from '../worker/news';
+import type { AgentCouncilResult } from './council';
 
 export type AssetId = 'XAUUSD' | 'NAS100';
 
@@ -26,4 +27,5 @@ export type SignalFeed = {
   ambiguous: number;
 };
 export type LiveBook = { feed: SignalFeed; history: SignalRecord[]; serverTime: number;
-  news?: { events: EconomicRelease[]; updatedAtMs: number | null; source: string | null; unavailable?: string } };
+  news?: { events: EconomicRelease[]; updatedAtMs: number | null; source: string | null; unavailable?: string };
+  council?: AgentCouncilResult };

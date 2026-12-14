@@ -1,4 +1,6 @@
 import { PushApiContext, SessionControls } from './AccessGate';
+import { AgentCouncilPanel } from './AgentCouncilPanel';
+import { evaluateAgentCouncil } from './council';
 import { NAS100_CONFIG, type AssetId } from './feedTypes';
 import { useLiveBook } from './liveFeed';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
@@ -2909,6 +2911,19 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
     ? Math.max(zone.priceLow - snapshot.lastPrice, snapshot.lastPrice - zone.priceHigh, 0) / config.usdPerPip
     : 0;
 
+  const councilResult = useMemo(
+    () =>
+      book?.council ??
+      evaluateAgentCouncil({
+        snapshot,
+        ai: aiState,
+        newsEvents: book?.news?.events,
+        nowMs: snapshot.updatedAtMs,
+        asset,
+      }),
+    [book?.council, book?.news?.events, snapshot, aiState, asset]
+  );
+
   return (
     <div className="aurix-app min-h-screen bg-[#05070A] text-white font-sans selection:bg-[#00E676]/30 selection:text-white">
       {/* PASSWORD LOCK OVERLAY */}
@@ -3823,6 +3838,9 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
             </div>
           )}
         </section>
+
+        {/* AURIX 5-AGENT COUNCIL */}
+        <AgentCouncilPanel council={councilResult} lang={lang} />
 
         {/* PRIMARY DESKTOP CHART-FIRST GRID */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
