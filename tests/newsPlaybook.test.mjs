@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildNewsPlaybooks } from '../src/newsPlaybook.ts';
+import { buildNewsPlaybooks, getNextUpcomingNewsBadge } from '../src/newsPlaybook.ts';
 
 const SELL_ZONE = {
   id: 'H1-SELL-1',
@@ -156,8 +156,8 @@ test('Inverse indicator (Initial Jobless Claims prev 220K, est 235K) flips corre
   assert.equal(pb.isInverse, true);
   assert.equal(pb.lean, 'BUY');
   assert.ok(pb.confidencePct >= 52 && pb.confidencePct <= 68);
-  assert.equal(pb.countdownEn, 'SOON');
-  assert.equal(pb.countdownBm, 'SEBENTAR LAGI');
+  assert.equal(pb.countdownEn, 'IN 30M');
+  assert.equal(pb.countdownBm, '30 MIN LAGI');
 
   // Inverse scenario check: Actual > Forecast = higher claims = USD down = gold up (BUY)
   assert.equal(pb.scenarioAbove.direction, 'BUY');
@@ -221,4 +221,64 @@ test('Missing estimate/previous falls back safely to NEUTRAL (50%) with no NaN',
   assert.equal(pb.countdownBm, 'DIKELUARKAN');
   assert.doesNotMatch(pb.contextEn, /NaN/);
   assert.doesNotMatch(pb.contextBm, /NaN/);
+});
+
+test('22-hour countdown badge and 4-factor Confluence summary compute cleanly', () => {
+  const events = [
+    {
+      id: 'ppi-22h',
+      title: 'US Core PPI MoM',
+      dateUtc: new Date(NOW_MS + 22 * 60 * 60_000).toISOString(), // 22 hours ahead
+      country: 'US',
+      currency: 'USD',
+      impact: 'High',
+      previous: '0.3%',
+      estimate: '0.2%',
+      actual: null,
+      unit: '%',
+      source: 'TradingView Calendar',
+    },
+  ];
+
+  const badge = getNextUpcomingNewsBadge(events, NOW_MS);
+  assert.ok(badge);
+  assert.equal(badge.category, 'PPI');
+  assert.equal(badge.hoursLeft, 22);
+  assert.equal(badge.labelEn, 'PPI 22h');
+  assert.equal(badge.labelBm, 'PPI 22j');
+
+  const playbooks = buildNewsPlaybooks({
+    events,
+    nearestSellZone: SELL_ZONE,
+    nearestBuyZone: BUY_ZONE,
+    lastPrice: 3315.0,
+    h1Ema50: 3305.0,
+    dailyDeltaPct: 0.4,
+    asset: 'XAUUSD',
+    council: {
+      decision: 'ALLOW',
+      vetoedBy: [],
+      headlineBm: 'Lulus',
+      headlineEn: 'Allow',
+      evaluatedAtMs: NOW_MS,
+      agents: [
+        { id: 'structure', nameBm: 'Struktur', nameEn: 'Structure', verdict: 'PASS', reasonBm: '', reasonEn: '' },
+        { id: 'trend', nameBm: 'Trend', nameEn: 'Trend', verdict: 'PASS', reasonBm: '', reasonEn: '' },
+        { id: 'news', nameBm: 'Berita', nameEn: 'News', verdict: 'PASS', reasonBm: '', reasonEn: '' },
+        { id: 'volatility', nameBm: 'Volatiliti', nameEn: 'Volatility', verdict: 'PASS', reasonBm: '', reasonEn: '' },
+        { id: 'session', nameBm: 'Sesi', nameEn: 'Session', verdict: 'CAUTION', reasonBm: '', reasonEn: '' },
+      ],
+    },
+    nowMs: NOW_MS,
+  });
+
+  const pb = playbooks[0];
+  assert.equal(pb.countdownState, 'UPCOMING_HOURS');
+  assert.equal(pb.countdownEn, 'IN 22 HOURS');
+  assert.equal(pb.countdownBm, '22 JAM LAGI');
+  assert.equal(pb.countdownShortBm, '22j');
+  assert.equal(pb.confluence.status, 'STRONG');
+  assert.equal(pb.confluence.score, 4);
+  assert.equal(pb.confluence.total, 4);
+  assert.equal(pb.confluence.factors.length, 4);
 });
