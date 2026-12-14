@@ -3730,6 +3730,21 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               >
                 {aiState.alignmentBadge}
               </span>
+              {aiState.volatility && (
+                <span
+                  title={aiState.volatility.reason}
+                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider border ${
+                    aiState.volatility.regime === 'NORMAL'
+                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                      : aiState.volatility.regime === 'HIGH_VOLATILITY'
+                        ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                        : 'bg-rose-500/20 text-rose-200 border-rose-400/50 animate-pulse'
+                  }`}
+                >
+                  {aiState.volatility.defenseMode ? '🛡️ ' : '● '}
+                  {aiState.volatility.label}
+                </span>
+              )}
               <span className="text-slate-200">{aiState.alignmentHeadline}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs sm:text-[11px] font-mono text-slate-400">
@@ -4086,6 +4101,16 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                   <div className="font-mono text-sm font-bold text-white mt-1">
                     {tradeLevels.slPrice.toFixed(2)}
                   </div>
+                  {tradeLevels.lotScale != null && tradeLevels.lotScale < 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setLotSlPips(tradeLevels.slPips)}
+                      title="Guna SL dinamik dalam Kalkulator Lot"
+                      className="mt-1.5 w-full text-left px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-[10px] font-mono text-amber-200 hover:bg-amber-500/25 transition-colors"
+                    >
+                      🛡️ Lot Dinamik: {tradeLevels.lotScale.toFixed(2)}×
+                    </button>
+                  )}
                 </div>
 
                 <div className="rounded-lg p-2.5 bg-[#00E676]/10 border border-[#00E676]/35">

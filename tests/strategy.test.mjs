@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { filterSignalsByPeriod, computePerformanceStats, TF_DURATION_MS } from '../src/engine.ts';
+import { filterSignalsByPeriod, computePerformanceStats, evaluateVolatilityShield, DEFAULT_CONFIG, TF_DURATION_MS } from '../src/engine.ts';
 import { evaluateClosed, settle } from '../worker/strategy.ts';
 
 import { snapshot, closeMs, minute } from './fixture.mjs';
@@ -106,4 +106,27 @@ test('performance follows the close date in MYT, even when opened the previous d
   const today = { timestampMs: midnight - 20*minute, closedAtMs: midnight + minute };
   const older = { timestampMs: midnight - 29*minute, closedAtMs: midnight - minute };
   assert.deepEqual(filterSignalsByPeriod([today, older], 'Hari', midnight + minute), [today]);
+});
+
+test('volatility shield activates Monday open cooldown and expands dynamic SL on ATR spikes', () => {
+  const feed = snapshot(1);
+  // Monday 07:00 MYT = Sunday 23:00 UTC (2026-12-14 is Monday)
+  const mondayOpenUtc = Date.UTC(2026, 11, 13, 23, 0, 0);
+  const mondayShield = evaluateVolatilityShield(feed.candlesByTf.M15, DEFAULT_CONFIG, mondayOpenUtc);
+  assert.equal(mondayShield.regime, 'MONDAY_OPEN');
+  assert.equal(mondayShield.mondayCooldown, true);
+  assert.equal(mondayShield.defenseMode, true);
+
+  // Spike recent M15 candles to >2.2x baseline ATR on a normal Tuesday London session
+  const spiked = feed.candlesByTf.M15.map((c, idx, arr) =>
+    idx >= arr.length - 10
+      ? { ...c, high: c.close + 5.5, low: c.close - 5.5 }
+      : c
+  );
+  const tuesdayLondonUtc = Date.UTC(2026, 11, 15, 8, 0, 0);
+  const spikeShield = evaluateVolatilityShield(spiked, DEFAULT_CONFIG, tuesdayLondonUtc);
+  assert.equal(spikeShield.defenseMode, true);
+  assert.ok(spikeShield.atrRatio >= 1.8);
+  assert.ok(spikeShield.recommendedSlPips > DEFAULT_CONFIG.slPips);
+  assert.ok(spikeShield.lotScale < 1);
 });

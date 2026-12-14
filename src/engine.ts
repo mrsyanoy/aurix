@@ -8,6 +8,22 @@ export type StructureType = 'BOS' | 'CHoCH';
 export type BreakoutType = 'SBO' | 'RBO';
 export type SignalOutcome = 'TP1 Hit' | 'TP2 Hit' | 'TP3 Hit' | 'Breakeven' | 'Stop Loss';
 export type HistoryPeriodFilter = 'Hari' | 'Minggu' | 'Bulan' | 'Semua';
+export type VolatilityRegime = 'NORMAL' | 'HIGH_VOLATILITY' | 'WHIPSAW' | 'MONDAY_OPEN';
+
+export interface VolatilityShield {
+  regime: VolatilityRegime;
+  atr14: number;
+  baselineAtr: number;
+  atrRatio: number;
+  defenseMode: boolean;
+  mondayCooldown: boolean;
+  whipsawDetected: boolean;
+  signalBlocked: boolean;
+  recommendedSlPips: number;
+  lotScale: number;
+  label: string;
+  reason: string;
+}
 
 export interface Candle {
   time: number; // Unix timestamp in ms
@@ -109,6 +125,7 @@ export interface AIEngineResult {
     mtfBiasAligned: boolean;
   };
   factors: ConfluenceFactor[];
+  volatility?: VolatilityShield;
   m15CloseTime: number;
   m15ClosePrice: number;
 }
@@ -119,6 +136,7 @@ export interface TradeLevels {
   entryPrice: number;
   slPrice: number;
   slPips: number;
+  lotScale?: number;
   tp1Price: number;
   tp1Pips: number;
   tp2Price: number;
@@ -933,6 +951,102 @@ export function getKillzoneStatus(nowUtcMs: number): {
   return { windows, activeWindow, mytHourDecimal };
 }
 
+/**
+ * Evaluates XAU/USD Monday-open gap risk, ATR volatility expansion, and two-sided
+ * whipsaw wicks on closed M15 candles to protect against volatile SL sweeps.
+ */
+export function evaluateVolatilityShield(
+  m15Candles: Candle[],
+  config: EngineConfig,
+  nowUtcMs: number
+): VolatilityShield {
+  const myt = toMytDate(nowUtcMs);
+  const mytDay = myt.getUTCDay(); // 1 = Monday
+  const mytHour = myt.getUTCHours();
+  const mondayCooldown = mytDay === 1 && mytHour >= 6 && mytHour < 9;
+
+  const atr14 = calculateATR(m15Candles, 14);
+  const trs: number[] = [];
+  for (let i = 1; i < m15Candles.length; i++) {
+    const c = m15Candles[i];
+    const prevClose = m15Candles[i - 1].close;
+    trs.push(Math.max(c.high - c.low, Math.abs(c.high - prevClose), Math.abs(c.low - prevClose)));
+  }
+  // Baseline ATR over prior 48 M15 candles (~12h) excluding the most recent 6 candles
+  const baselineSlice = trs.length > 18 ? trs.slice(Math.max(0, trs.length - 54), trs.length - 6) : trs;
+  const baselineAtr =
+    baselineSlice.length > 0
+      ? roundPrice(baselineSlice.reduce((sum, v) => sum + v, 0) / baselineSlice.length)
+      : atr14;
+  const atrRatio = baselineAtr > 0 && atr14 > 0 ? Math.round((atr14 / baselineAtr) * 100) / 100 : 1;
+
+  // Detect 3 consecutive M15 candles with heavy two-sided wicks (stop-hunt / whipsaw)
+  const lastThree = m15Candles.slice(-3);
+  const whipsawWicks =
+    lastThree.length === 3 &&
+    atr14 > 0 &&
+    lastThree.every((c) => {
+      const range = c.high - c.low;
+      if (range < atr14 * 0.9 || range <= 0) return false;
+      const body = Math.abs(c.close - c.open);
+      const upperWick = c.high - Math.max(c.open, c.close);
+      const lowerWick = Math.min(c.open, c.close) - c.low;
+      const wickRatio = (range - body) / range;
+      return wickRatio >= 0.65 && upperWick >= range * 0.25 && lowerWick >= range * 0.25;
+    });
+
+  const whipsawDetected = atrRatio >= 2.2 || whipsawWicks;
+  const highVolatility = atrRatio >= 1.8;
+
+  let regime: VolatilityRegime = 'NORMAL';
+  if (mondayCooldown) regime = 'MONDAY_OPEN';
+  else if (whipsawDetected) regime = 'WHIPSAW';
+  else if (highVolatility) regime = 'HIGH_VOLATILITY';
+
+  const defenseMode = regime !== 'NORMAL';
+  const atrDynamicPips =
+    atr14 > 0 && config.usdPerPip > 0 ? Math.round((atr14 * 1.8) / config.usdPerPip) : config.slPips;
+  const recommendedSlPips = defenseMode
+    ? Math.min(120, Math.max(config.slPips, atrDynamicPips))
+    : config.slPips;
+  const lotScale =
+    recommendedSlPips > config.slPips
+      ? Math.round((config.slPips / recommendedSlPips) * 100) / 100
+      : 1;
+
+  let label = `Normal · ATR ${atrRatio.toFixed(1)}×`;
+  let reason = `Volatiliti terkawal (ATR M15 $${atr14.toFixed(2)}, ${atrRatio.toFixed(1)}× purata).`;
+
+  if (regime === 'MONDAY_OPEN') {
+    label = `Isnin Pagi · Cooldown`;
+    reason = `Tetingkap pembukaan Isnin (06:00–09:00 MYT) — risiko gap & stop-hunt tinggi. Signal ditahan sementara.`;
+  } else if (regime === 'WHIPSAW') {
+    label = `Whipsaw · ATR ${atrRatio.toFixed(1)}×`;
+    reason =
+      atrRatio >= 2.5
+        ? `Volatiliti ekstrem (${atrRatio.toFixed(1)}× purata) — Mod Pertahanan aktif, semua signal ditahan.`
+        : `Pasaran whipsaw / wick liar (${atrRatio.toFixed(1)}× purata) — hanya Setup A+ (skor ≥ 80) dibenarkan dengan SL ${recommendedSlPips}p & lot ${lotScale.toFixed(2)}×.`;
+  } else if (regime === 'HIGH_VOLATILITY') {
+    label = `Volatiliti Tinggi · ${atrRatio.toFixed(1)}×`;
+    reason = `ATR M15 melonjak ${atrRatio.toFixed(1)}× purata — SL dinamik dilebarkan ke ${recommendedSlPips} pip & cadangan lot ${lotScale.toFixed(2)}×.`;
+  }
+
+  return {
+    regime,
+    atr14,
+    baselineAtr,
+    atrRatio,
+    defenseMode,
+    mondayCooldown,
+    whipsawDetected,
+    signalBlocked: false,
+    recommendedSlPips,
+    lotScale,
+    label,
+    reason,
+  };
+}
+
 export function evaluateM15Confluence(
   candlesByTf: Record<TrendTimeframe, Candle[]>,
   h1Zones: PriceZone[],
@@ -1019,6 +1133,7 @@ export function evaluateM15Confluence(
   // Keep this contextual while strategy impact is measured against recorded outcomes.
   const patternPts = 0;
   const confluenceScore = Math.min(100, Math.max(0, zonePts + structPts + mtfPts + kzPts + patternPts));
+  const volatility = evaluateVolatilityShield(m15, config, nowUtcMs);
 
   const factors: ConfluenceFactor[] = [
     {
@@ -1065,17 +1180,33 @@ export function evaluateM15Confluence(
         ? `${candlePattern.name}${patternAligned ? ' selari dengan bias' : ' bercanggah dengan bias'}`
         : 'Tiada pola reversal yang disahkan',
     },
+    {
+      label: 'Perisai Volatiliti & Isnin',
+      passed: !volatility.defenseMode,
+      points: 0,
+      maxPoints: 0,
+      detail: volatility.reason,
+    },
   ];
 
   let status: SignalStatus = 'WAIT';
-  if (
-    candidateDirection &&
+  const rawQualified =
+    Boolean(candidateDirection) &&
     zoneRetest &&
     directionalStructureBreak &&
     mtfBiasAligned &&
-    confluenceScore >= config.confluenceThreshold
-  ) {
-    status = candidateDirection;
+    confluenceScore >= config.confluenceThreshold;
+
+  if (rawQualified && candidateDirection) {
+    const blockedByMonday = volatility.mondayCooldown;
+    const blockedByWhipsaw =
+      volatility.regime === 'WHIPSAW' && (volatility.atrRatio >= 2.5 || confluenceScore < 80);
+    if (blockedByMonday || blockedByWhipsaw) {
+      volatility.signalBlocked = true;
+      status = 'WAIT';
+    } else {
+      status = candidateDirection;
+    }
   }
 
   // SELARI / CAMPURAN headline (matching reference guidance strip)
@@ -1091,9 +1222,11 @@ export function evaluateM15Confluence(
 
   let biasSummary = '';
   if (status === 'BUY') {
-    biasSummary = `Bias menaik disahkan pada tutup lilin M15. Harga menguji zon ${nearestZone?.type ?? 'BUY'} dengan pecahan struktur menaik dan ${bullCount}/5 trend MTF BULL.`;
+    biasSummary = `Bias menaik disahkan pada tutup lilin M15. Harga menguji zon ${nearestZone?.type ?? 'BUY'} dengan pecahan struktur menaik dan ${bullCount}/5 trend MTF BULL.${volatility.defenseMode ? ` 🛡️ Mod Pertahanan: SL dinamik ${volatility.recommendedSlPips} pip · Lot ${volatility.lotScale.toFixed(2)}×.` : ''}`;
   } else if (status === 'SELL') {
-    biasSummary = `Bias menurun disahkan pada tutup lilin M15. Harga menolak zon ${nearestZone?.type ?? 'SELL'} dengan pecahan struktur menurun dan ${bearCount}/5 trend MTF BEAR.`;
+    biasSummary = `Bias menurun disahkan pada tutup lilin M15. Harga menolak zon ${nearestZone?.type ?? 'SELL'} dengan pecahan struktur menurun dan ${bearCount}/5 trend MTF BEAR.${volatility.defenseMode ? ` 🛡️ Mod Pertahanan: SL dinamik ${volatility.recommendedSlPips} pip · Lot ${volatility.lotScale.toFixed(2)}×.` : ''}`;
+  } else if (volatility.signalBlocked) {
+    biasSummary = `🛡️ Mod Pertahanan Aktif — signal ditahan. ${volatility.reason}`;
   } else {
     const missing: string[] = [];
     if (!zoneRetest) missing.push('retest zon H1');
@@ -1123,6 +1256,7 @@ export function evaluateM15Confluence(
       mtfBiasAligned,
     },
     factors,
+    volatility,
     m15CloseTime: lastClosedM15.time,
     m15ClosePrice: lastClosedM15.close,
   };
@@ -1139,13 +1273,18 @@ export function computeTradeLevels(
   const isPreview = aiState.status === 'WAIT';
   const entryPrice = isPreview && aiState.nearestZone ? aiState.nearestZone.midpoint : currentPrice;
   const mult = direction === 'BUY' ? 1 : -1;
+  const effectiveSlPips = aiState.volatility?.defenseMode
+    ? aiState.volatility.recommendedSlPips
+    : config.slPips;
+  const lotScale = aiState.volatility?.lotScale ?? 1;
 
   return {
     direction,
     isPreview,
     entryPrice: roundPrice(entryPrice),
-    slPrice: roundPrice(entryPrice - mult * config.slPips * config.usdPerPip),
-    slPips: config.slPips,
+    slPrice: roundPrice(entryPrice - mult * effectiveSlPips * config.usdPerPip),
+    slPips: effectiveSlPips,
+    lotScale,
     tp1Price: roundPrice(entryPrice + mult * config.tp1Pips * config.usdPerPip),
     tp1Pips: config.tp1Pips,
     tp2Price: roundPrice(entryPrice + mult * config.tp2Pips * config.usdPerPip),
