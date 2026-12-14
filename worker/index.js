@@ -8,6 +8,7 @@
 import { readFeed, tick } from './book.ts';
 import { isNasdaqReady, readNasdaqFeed, tickNasdaq } from './nasdaq.ts';
 import { economicCalendar } from './news.ts';
+import { evaluateAgentCouncil } from '../src/council.ts';
 import {
   PUSH_LAST_NAS_KEY,
   PUSH_LAST_XAU_KEY,
@@ -366,7 +367,22 @@ export default {
           : env.SIGNALS && (await readFeed(env.SIGNALS, body.historyVersion, body.snapshotMs));
       if (!result) return jsonResp({ok:false, error:'Menunggu data pelayan.'}, 503, request, env);
       const news = await economicCalendar(env, now);
-      return jsonResp({ok:true, asset, serverTime:now, ...result, news}, 200, request, env);
+      const council =
+        result.feed?.snapshot && result.feed?.ai
+          ? evaluateAgentCouncil({
+              snapshot: result.feed.snapshot,
+              ai: result.feed.ai,
+              newsEvents: news?.events ?? [],
+              nowMs: now,
+              asset,
+            })
+          : undefined;
+      return jsonResp(
+        { ok: true, asset, serverTime: now, ...result, news, ...(council ? { council } : {}) },
+        200,
+        request,
+        env
+      );
     }
 
     // Auto Web Push 24/7 endpoints (no manual GitHub Secrets per user!)
