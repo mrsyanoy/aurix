@@ -978,6 +978,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
     width: 800,
     height: 430,
   });
+  const [showStructure, setShowStructure] = useState(true);
 
   const dragRef = useRef<{
     active: boolean;
@@ -1161,8 +1162,17 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
     ctx.rect(CHART_PAD.left, CHART_PAD.top, plotW, plotH);
     ctx.clip();
 
-    // 3. H1 Confirmed BUY (Blue) & SELL (Red) Zones with SBR·S→R / RBS·R→S / SnR×N Labels
-    for (const z of zones) {
+    // 3. H1 Confirmed BUY (Sky/Blue) & SELL (Rose/Red) Zones — Sleek TradingView Glass Style
+    const placedZoneYs: number[] = [];
+    const orderedZones = zones
+      .slice()
+      .sort((a, b) => {
+        const aNear = a.id === nearestBuyZone?.id || a.id === nearestSellZone?.id ? 1 : 0;
+        const bNear = b.id === nearestBuyZone?.id || b.id === nearestSellZone?.id ? 1 : 0;
+        return bNear - aNear;
+      });
+
+    for (const z of orderedZones) {
       const yTop = priceToY(z.priceHigh);
       const yBot = priceToY(z.priceLow);
       const bandH = Math.max(4, yBot - yTop);
@@ -1171,117 +1181,166 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
       const isBuy = z.side === 'BUY';
       const isNearest = z.id === nearestBuyZone?.id || z.id === nearestSellZone?.id;
 
-      ctx.fillStyle = isBuy
-        ? isNearest
-          ? 'rgba(37, 99, 235, 0.28)'
-          : 'rgba(37, 99, 235, 0.17)'
-        : isNearest
-          ? 'rgba(220, 38, 38, 0.28)'
-          : 'rgba(220, 38, 38, 0.17)';
+      // Subtle left-to-right gradient fill so candles stay super crisp
+      const grad = ctx.createLinearGradient(CHART_PAD.left, 0, CHART_PAD.left + plotW, 0);
+      if (isBuy) {
+        grad.addColorStop(0, isNearest ? 'rgba(56, 189, 248, 0.04)' : 'rgba(56, 189, 248, 0.02)');
+        grad.addColorStop(1, isNearest ? 'rgba(56, 189, 248, 0.16)' : 'rgba(56, 189, 248, 0.08)');
+      } else {
+        grad.addColorStop(0, isNearest ? 'rgba(244, 63, 94, 0.04)' : 'rgba(244, 63, 94, 0.02)');
+        grad.addColorStop(1, isNearest ? 'rgba(244, 63, 94, 0.16)' : 'rgba(244, 63, 94, 0.08)');
+      }
+      ctx.fillStyle = grad;
       ctx.fillRect(CHART_PAD.left, yTop, plotW, bandH);
 
+      // Hairline zone borders (solid for nearest active zone, dashed for secondary)
+      ctx.save();
       ctx.strokeStyle = isBuy
         ? isNearest
-          ? 'rgba(96, 165, 250, 0.95)'
-          : 'rgba(96, 165, 250, 0.55)'
+          ? 'rgba(56, 189, 248, 0.65)'
+          : 'rgba(56, 189, 248, 0.28)'
         : isNearest
-          ? 'rgba(248, 113, 113, 0.95)'
-          : 'rgba(248, 113, 113, 0.55)';
-      ctx.lineWidth = isNearest ? 1.4 : 1;
+          ? 'rgba(251, 113, 133, 0.65)'
+          : 'rgba(251, 113, 133, 0.28)';
+      ctx.lineWidth = isNearest ? 1.1 : 0.8;
+      if (!isNearest) ctx.setLineDash([4, 4]);
       ctx.beginPath();
       ctx.moveTo(CHART_PAD.left, yTop);
       ctx.lineTo(CHART_PAD.left + plotW, yTop);
       ctx.moveTo(CHART_PAD.left, yBot);
       ctx.lineTo(CHART_PAD.left + plotW, yBot);
       ctx.stroke();
+      ctx.restore();
 
-      const prefix = isNearest ? '◎ ' : '• ';
-      const sideLabel = isBuy ? 'BUY ZONE' : 'SELL ZONE';
-      const badgeText = `${prefix}${sideLabel}: ${z.priceLow.toFixed(2)}–${z.priceHigh.toFixed(2)} (${formatZoneBadgeLabel(z)})`;
-      ctx.font = '600 9.5px Inter, monospace';
+      // Right-aligned compact glass pill (collision-avoided so labels never stack on candles)
+      const sideLabel = isBuy ? 'BUY' : 'SELL';
+      const badgeText = `${sideLabel} · ${z.priceLow.toFixed(2)}–${z.priceHigh.toFixed(2)} · ${formatZoneBadgeLabel(z)}`;
+      ctx.font = isNearest ? '600 9.5px Inter, ui-monospace, monospace' : '500 9px Inter, ui-monospace, monospace';
       const tw = ctx.measureText(badgeText).width;
-      const bw = Math.min(plotW - 14, tw + 12);
-      const bh = 16;
-      const bx = CHART_PAD.left + 8;
-      const by = Math.max(CHART_PAD.top + 2, Math.min(CHART_PAD.top + plotH - bh - 2, yTop + (bandH - bh) / 2));
+      const bw = Math.min(plotW - 16, tw + 16);
+      const bh = 17;
+      const bx = CHART_PAD.left + plotW - bw - 8;
+      let by = Math.max(CHART_PAD.top + 4, Math.min(CHART_PAD.top + plotH - bh - 4, yTop + (bandH - bh) / 2));
 
-      ctx.fillStyle = isBuy ? 'rgba(29, 78, 216, 0.92)' : 'rgba(153, 27, 27, 0.92)';
+      // Skip secondary label if it collides vertically with an already-placed tag
+      const collides = placedZoneYs.some((py) => Math.abs(py - by) < bh + 4);
+      if (collides) {
+        if (!isNearest) continue;
+        // Nudge nearest tag slightly so it stays visible
+        by = Math.max(CHART_PAD.top + 4, Math.min(CHART_PAD.top + plotH - bh - 4, by - (bh + 5)));
+      }
+      placedZoneYs.push(by);
+
+      ctx.save();
+      ctx.fillStyle = isNearest ? 'rgba(9, 13, 20, 0.92)' : 'rgba(9, 13, 20, 0.78)';
+      ctx.strokeStyle = isBuy
+        ? isNearest
+          ? 'rgba(56, 189, 248, 0.55)'
+          : 'rgba(56, 189, 248, 0.25)'
+        : isNearest
+          ? 'rgba(251, 113, 133, 0.55)'
+          : 'rgba(251, 113, 133, 0.25)';
+      ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.roundRect(bx, by, bw, bh, 4);
       ctx.fill();
-
-      ctx.fillStyle = '#FFFFFF';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(badgeText, bx + 6, by + bh / 2);
-    }
-
-    // 5. BOS & CHoCH Structural Lines
-    const firstVisTime = viewSlice.slice[0]?.time ?? 0;
-    const lastVisTime = viewSlice.slice[n - 1]?.time ?? 0;
-
-    for (const s of structures) {
-      if (s.breakTime < firstVisTime || s.originTime > lastVisTime) continue;
-      const y = priceToY(s.price);
-      if (y < CHART_PAD.top || y > CHART_PAD.top + plotH) continue;
-
-      let startLocal = viewSlice.slice.findIndex((c) => c.time >= s.originTime);
-      let endLocal = viewSlice.slice.findIndex((c) => c.time >= s.breakTime);
-      if (startLocal < 0) startLocal = 0;
-      if (endLocal < 0) endLocal = n - 1;
-      if (endLocal <= startLocal) endLocal = Math.min(n - 1, startLocal + 2);
-
-      const x1 = idxToX(startLocal);
-      const x2 = idxToX(endLocal);
-      const isChoch = s.type === 'CHoCH';
-      const strokeCol = isChoch ? '#00E676' : s.direction === 'BUY' ? '#34D399' : '#F87171';
-
-      ctx.save();
-      ctx.strokeStyle = strokeCol;
-      ctx.lineWidth = isChoch ? 1.5 : 1.15;
-      ctx.setLineDash(isChoch ? [3, 2] : [5, 3]);
-      ctx.beginPath();
-      ctx.moveTo(x1, y);
-      ctx.lineTo(x2, y);
       ctx.stroke();
-      ctx.restore();
 
-      const label = `${s.type} ${s.direction === 'BUY' ? '↑' : '↓'}`;
-      ctx.font = '700 9.5px Inter, sans-serif';
-      const lw = ctx.measureText(label).width + 10;
-      const lx = Math.min(CHART_PAD.left + plotW - lw - 4, Math.max(CHART_PAD.left + 4, (x1 + x2) / 2 - lw / 2));
-      const ly = s.direction === 'BUY' ? y - 16 : y + 4;
-
-      ctx.fillStyle = isChoch
-        ? 'rgba(0, 230, 118, 0.9)'
-        : s.direction === 'BUY'
-          ? 'rgba(5, 150, 105, 0.92)'
-          : 'rgba(220, 38, 38, 0.92)';
+      // Left accent bar inside pill
+      ctx.fillStyle = isBuy ? '#38BDF8' : '#FB7185';
       ctx.beginPath();
-      ctx.roundRect(lx, ly, lw, 14, 3);
+      ctx.roundRect(bx + 1, by + 2, 2.5, bh - 4, 2);
       ctx.fill();
 
-      ctx.fillStyle = isChoch ? '#05070A' : '#FFFFFF';
-      ctx.textAlign = 'center';
+      ctx.fillStyle = isNearest ? '#F8FAFC' : '#CBD5E1';
+      ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, lx + lw / 2, ly + 7);
+      ctx.fillText(badgeText, bx + 8, by + bh / 2 + 0.5);
+      ctx.restore();
     }
 
-    // 6. Candlesticks
-    const candleW = Math.max(3, Math.min(13, stepX * 0.66));
+    // 5. BOS & CHoCH Structural Lines (Minimalist TradingView SMC Style + Collision Guard)
+    const firstVisTime = viewSlice.slice[0]?.time ?? 0;
+    const lastVisTime = viewSlice.slice[n - 1]?.time ?? 0;
+    const placedStructBoxes: Array<{ x: number; y: number; w: number; h: number }> = [];
+
+    if (showStructure) {
+      for (const s of structures) {
+        if (s.breakTime < firstVisTime || s.originTime > lastVisTime) continue;
+        const y = priceToY(s.price);
+        if (y < CHART_PAD.top || y > CHART_PAD.top + plotH) continue;
+
+        let startLocal = viewSlice.slice.findIndex((c) => c.time >= s.originTime);
+        let endLocal = viewSlice.slice.findIndex((c) => c.time >= s.breakTime);
+        if (startLocal < 0) startLocal = 0;
+        if (endLocal < 0) endLocal = n - 1;
+        if (endLocal <= startLocal) endLocal = Math.min(n - 1, startLocal + 2);
+
+        const x1 = idxToX(startLocal);
+        const x2 = idxToX(endLocal);
+        const isChoch = s.type === 'CHoCH';
+        const strokeCol = isChoch
+          ? 'rgba(0, 230, 118, 0.72)'
+          : s.direction === 'BUY'
+            ? 'rgba(52, 211, 153, 0.55)'
+            : 'rgba(251, 113, 133, 0.55)';
+
+        ctx.save();
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = isChoch ? 1.15 : 0.9;
+        ctx.setLineDash(isChoch ? [3, 3] : [4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(x1, y);
+        ctx.lineTo(x2, y);
+        ctx.stroke();
+        ctx.restore();
+
+        const label = `${s.type} ${s.direction === 'BUY' ? '↑' : '↓'}`;
+        ctx.font = '600 8.5px Inter, ui-monospace, monospace';
+        const lw = ctx.measureText(label).width + 10;
+        const lh = 14;
+        const lx = Math.min(CHART_PAD.left + plotW - lw - 6, Math.max(CHART_PAD.left + 6, (x1 + x2) / 2 - lw / 2));
+        const ly = s.direction === 'BUY' ? y - lh - 3 : y + 3;
+
+        const overlaps = placedStructBoxes.some(
+          (b) => lx < b.x + b.w + 4 && lx + lw + 4 > b.x && ly < b.y + b.h + 3 && ly + lh + 3 > b.y
+        );
+        if (overlaps) continue;
+        placedStructBoxes.push({ x: lx, y: ly, w: lw, h: lh });
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(8, 12, 18, 0.86)';
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.roundRect(lx, ly, lw, lh, 3);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = isChoch ? '#00E676' : s.direction === 'BUY' ? '#34D399' : '#FB7185';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, lx + lw / 2, ly + lh / 2 + 0.5);
+        ctx.restore();
+      }
+    }
+
+    // 6. Candlesticks (Crisp TradingView proportions)
+    const candleW = Math.max(3, Math.min(12, stepX * 0.64));
     for (let i = 0; i < n; i++) {
       const c = viewSlice.slice[i];
       const cx = idxToX(i);
       const isBull = c.close >= c.open;
-      const color = isBull ? '#00E676' : '#F43F5E';
+      const bodyColor = isBull ? '#00E676' : '#F43F5E';
+      const wickColor = isBull ? 'rgba(0, 230, 118, 0.82)' : 'rgba(244, 63, 94, 0.82)';
 
       const yHigh = priceToY(c.high);
       const yLow = priceToY(c.low);
       const yOpen = priceToY(c.open);
       const yClose = priceToY(c.close);
 
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = wickColor;
+      ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(cx, yHigh);
       ctx.lineTo(cx, yLow);
@@ -1289,58 +1348,56 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
 
       const bodyTop = Math.min(yOpen, yClose);
       const bodyH = Math.max(1.5, Math.abs(yClose - yOpen));
-      ctx.fillStyle = color;
-      ctx.fillRect(cx - candleW / 2, bodyTop, candleW, bodyH);
+      ctx.fillStyle = bodyColor;
+      if (candleW >= 5 && bodyH >= 3) {
+        ctx.beginPath();
+        ctx.roundRect(cx - candleW / 2, bodyTop, candleW, bodyH, 1);
+        ctx.fill();
+      } else {
+        ctx.fillRect(cx - candleW / 2, bodyTop, candleW, bodyH);
+      }
     }
 
-    // 7. SBO (Orange Down Arrow) & RBO (Green Up Arrow) Breakout Labels
-    for (const bm of breakouts) {
-      const localIdx = bm.candleIndex - viewSlice.startIdx;
-      if (localIdx < 0 || localIdx >= n) continue;
-      const bar = viewSlice.slice[localIdx];
-      const cx = idxToX(localIdx);
-      const isRbo = bm.type === 'RBO';
+    // 7. SBO & RBO Minimalist Breakout Markers
+    if (showStructure) {
+      for (const bm of breakouts) {
+        const localIdx = bm.candleIndex - viewSlice.startIdx;
+        if (localIdx < 0 || localIdx >= n) continue;
+        const bar = viewSlice.slice[localIdx];
+        const cx = idxToX(localIdx);
+        const isRbo = bm.type === 'RBO';
 
-      if (isRbo) {
-        const arrowTop = priceToY(bar.low) + 6;
-        if (arrowTop > CHART_PAD.top + plotH - 20) continue;
-        // Green upward arrow
-        ctx.fillStyle = '#00E676';
-        ctx.beginPath();
-        ctx.moveTo(cx, arrowTop);
-        ctx.lineTo(cx - 5, arrowTop + 7);
-        ctx.lineTo(cx - 2, arrowTop + 7);
-        ctx.lineTo(cx - 2, arrowTop + 12);
-        ctx.lineTo(cx + 2, arrowTop + 12);
-        ctx.lineTo(cx + 2, arrowTop + 7);
-        ctx.lineTo(cx + 5, arrowTop + 7);
-        ctx.closePath();
-        ctx.fill();
+        if (isRbo) {
+          const tipY = priceToY(bar.low) + 6;
+          if (tipY > CHART_PAD.top + plotH - 18) continue;
+          ctx.fillStyle = '#00E676';
+          ctx.beginPath();
+          ctx.moveTo(cx, tipY);
+          ctx.lineTo(cx - 4, tipY + 6);
+          ctx.lineTo(cx + 4, tipY + 6);
+          ctx.closePath();
+          ctx.fill();
 
-        ctx.font = '700 9.5px Inter, monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillText('RBO', cx, arrowTop + 14);
-      } else {
-        const arrowBot = priceToY(bar.high) - 6;
-        if (arrowBot < CHART_PAD.top + 20) continue;
-        // Orange downward arrow
-        ctx.fillStyle = '#F97316';
-        ctx.beginPath();
-        ctx.moveTo(cx, arrowBot);
-        ctx.lineTo(cx - 5, arrowBot - 7);
-        ctx.lineTo(cx - 2, arrowBot - 7);
-        ctx.lineTo(cx - 2, arrowBot - 12);
-        ctx.lineTo(cx + 2, arrowBot - 12);
-        ctx.lineTo(cx + 2, arrowBot - 7);
-        ctx.lineTo(cx + 5, arrowBot - 7);
-        ctx.closePath();
-        ctx.fill();
+          ctx.font = '700 8.5px Inter, ui-monospace, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillText('RBO', cx, tipY + 8);
+        } else {
+          const tipY = priceToY(bar.high) - 6;
+          if (tipY < CHART_PAD.top + 18) continue;
+          ctx.fillStyle = '#F59E0B';
+          ctx.beginPath();
+          ctx.moveTo(cx, tipY);
+          ctx.lineTo(cx - 4, tipY - 6);
+          ctx.lineTo(cx + 4, tipY - 6);
+          ctx.closePath();
+          ctx.fill();
 
-        ctx.font = '700 9.5px Inter, monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'bottom';
-        ctx.fillText('SBO', cx, arrowBot - 14);
+          ctx.font = '700 8.5px Inter, ui-monospace, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          ctx.fillText('SBO', cx, tipY - 8);
+        }
       }
     }
 
@@ -1476,6 +1533,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
     entryMarkers,
     currentPrice,
     showEma,
+    showStructure,
     hoverInfo,
     timeframe,
   ]);
@@ -1684,6 +1742,17 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
               }`}
             >
               EMA 20
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowStructure((prev) => !prev)}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                showStructure
+                  ? 'bg-[#00E676]/15 border-[#00E676]/45 text-[#00E676]'
+                  : 'bg-[#121821] border-[#1E293B] text-slate-400 hover:text-white'
+              }`}
+            >
+              BOS · CHoCH
             </button>
             <div className="h-4 w-px bg-[#1E293B] mx-0.5 hidden sm:block" />
 
