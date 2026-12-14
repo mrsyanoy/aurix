@@ -13,6 +13,7 @@ import {
   type TrendTimeframe,
 } from '../src/engine.ts';
 import { NAS100_CONFIG, type SignalFeed } from '../src/feedTypes.ts';
+import type { VetoCheck } from './book.ts';
 import { evaluateClosed, settle, type LiveSignal } from './strategy.ts';
 
 const MINUTE_MS = 60_000;
@@ -181,7 +182,7 @@ const waitingNas = (ai: AIEngineResult, closedMarket: boolean): AIEngineResult =
     : 'Menunggu pengesahan baharu selepas penutupan M15.',
 });
 
-export async function tickNasdaq(kv: KVNamespace, now: number): Promise<SignalFeed | null> {
+export async function tickNasdaq(kv: KVNamespace, now: number, vetoCheck?: VetoCheck): Promise<SignalFeed | null> {
   const end = now - (now % MINUTE_MS);
   const prevRaw = await kv.get(NAS_STATE_KEY);
   const prev: SignalFeed | null = prevRaw ? JSON.parse(prevRaw) : null;
@@ -237,8 +238,17 @@ export async function tickNasdaq(kv: KVNamespace, now: number): Promise<SignalFe
       ai = decision.ai;
       const publishedAtMs = Date.now();
       if (decision.active && publishedAtMs - boundary < MINUTE_MS && !closedRecord) {
-        active = { ...decision.active, id: `NAS-${boundary}`, publishedAtMs };
-        checked = boundary;
+        const veto = vetoCheck?.(snapshot, decision.ai, now);
+        if (veto?.vetoed) {
+          ai = {
+            ...decision.ai,
+            status: 'WAIT',
+            biasSummary: veto.reason || 'Isyarat NAS100 ditahan oleh VETO Majlis 5 Ejen.',
+          };
+        } else {
+          active = { ...decision.active, id: `NAS-${boundary}`, publishedAtMs };
+          checked = boundary;
+        }
       } else if (decision.active) {
         ai = waitingNas(ai, false);
       }

@@ -171,7 +171,7 @@ function buildSignalPushPayload(assetLabel, active) {
   };
 }
 
-async function dispatchCronPushes(env, xauFeed, nasFeed, now) {
+async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = []) {
   const pub = String(env.VAPID_PUBLIC_KEY || '').trim();
   const priv = String(env.VAPID_PRIVATE_KEY || '').trim();
   if (!pub || !priv || !env.ACCESS_KEYS) return;
@@ -179,17 +179,27 @@ async function dispatchCronPushes(env, xauFeed, nasFeed, now) {
 
   const signalPayloads = [];
   if (xauFeed?.active?.id) {
-    const lastId = await env.ACCESS_KEYS.get(PUSH_LAST_XAU_KEY);
-    if (lastId !== xauFeed.active.id) {
-      await env.ACCESS_KEYS.put(PUSH_LAST_XAU_KEY, xauFeed.active.id);
-      signalPayloads.push(buildSignalPushPayload('GOLD', xauFeed.active));
+    const xauCouncil = xauFeed.snapshot && xauFeed.ai
+      ? evaluateAgentCouncil({ snapshot: xauFeed.snapshot, ai: xauFeed.ai, newsEvents, nowMs: now, asset: 'XAUUSD' })
+      : null;
+    if (!xauCouncil || xauCouncil.decision !== 'VETO') {
+      const lastId = await env.ACCESS_KEYS.get(PUSH_LAST_XAU_KEY);
+      if (lastId !== xauFeed.active.id) {
+        await env.ACCESS_KEYS.put(PUSH_LAST_XAU_KEY, xauFeed.active.id);
+        signalPayloads.push(buildSignalPushPayload('GOLD', xauFeed.active));
+      }
     }
   }
   if (nasFeed?.active?.id) {
-    const lastId = await env.ACCESS_KEYS.get(PUSH_LAST_NAS_KEY);
-    if (lastId !== nasFeed.active.id) {
-      await env.ACCESS_KEYS.put(PUSH_LAST_NAS_KEY, nasFeed.active.id);
-      signalPayloads.push(buildSignalPushPayload('NAS100', nasFeed.active));
+    const nasCouncil = nasFeed.snapshot && nasFeed.ai
+      ? evaluateAgentCouncil({ snapshot: nasFeed.snapshot, ai: nasFeed.ai, newsEvents, nowMs: now, asset: 'NAS100' })
+      : null;
+    if (!nasCouncil || nasCouncil.decision !== 'VETO') {
+      const lastId = await env.ACCESS_KEYS.get(PUSH_LAST_NAS_KEY);
+      if (lastId !== nasFeed.active.id) {
+        await env.ACCESS_KEYS.put(PUSH_LAST_NAS_KEY, nasFeed.active.id);
+        signalPayloads.push(buildSignalPushPayload('NAS100', nasFeed.active));
+      }
     }
   }
 
@@ -267,10 +277,16 @@ async function dispatchCronPushes(env, xauFeed, nasFeed, now) {
 export default {
   async scheduled(_controller, env) {
     const now = Date.now();
-    await tick(env.SIGNALS, now);
+    const cal = await economicCalendar(env, now).catch(() => ({ events: [] }));
+    const newsEvents = Array.isArray(cal?.events) ? cal.events : [];
+    const makeVetoCheck = (asset) => (snapshot, ai, ts) => {
+      const res = evaluateAgentCouncil({ snapshot, ai, newsEvents, nowMs: ts, asset });
+      return res.decision === 'VETO' ? { vetoed: true, reason: res.headlineBm } : { vetoed: false };
+    };
+    await tick(env.SIGNALS, now, undefined, makeVetoCheck('XAUUSD'));
     let nasFeed = null;
     if (env.ACCESS_KEYS) {
-      nasFeed = await tickNasdaq(env.ACCESS_KEYS, now).catch((err) => {
+      nasFeed = await tickNasdaq(env.ACCESS_KEYS, now, makeVetoCheck('NAS100')).catch((err) => {
         console.error('NAS100 tick error:', err instanceof Error ? err.message : String(err));
         return null;
       });
@@ -288,7 +304,7 @@ export default {
         }
       }
     }
-    await dispatchCronPushes(env, xauFeed, nasFeed, now).catch((err) => {
+    await dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents).catch((err) => {
       console.error('Cron push dispatch error:', err instanceof Error ? err.message : String(err));
     });
   },
