@@ -1,5 +1,6 @@
 import { PushApiContext, SessionControls } from './AccessGate';
 import { AgentCouncilPanel } from './AgentCouncilPanel';
+import { NewsPlaybookPanel } from './NewsPlaybookPanel';
 import { evaluateAgentCouncil } from './council';
 import { NAS100_CONFIG, type AssetId } from './feedTypes';
 import { useLiveBook } from './liveFeed';
@@ -5160,15 +5161,20 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
         )}
 
         {activeTab === 'news-ai' && (
-          <section className="bg-[#0B0F14] border border-[#1B2430] rounded-xl p-4 sm:p-5 space-y-4">
-            <div className="flex items-center gap-2"><Clock className="w-4 h-4 text-[#00E676]" /><h3 className="text-sm font-bold uppercase tracking-wider text-white">KONTEKS FUNDAMENTAL & TEKNIKAL</h3></div>
-            <p className="text-sm text-slate-300">{lang === 'en' ? 'Economic releases are shown from the connected source. They stay separate from the technical signal score until their impact model has been checked against recorded results.' : 'Keluaran ekonomi dipaparkan daripada sumber yang disambungkan. Berita kekal berasingan daripada skor teknikal sehingga model impaknya disemak menggunakan rekod keputusan sebenar.'}</p>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="rounded-lg border border-[#1B2430] bg-[#080B0F] p-3"><div className="text-[11px] uppercase tracking-wide text-slate-500">{lang === 'en' ? 'Technical engine' : 'Enjin teknikal'}</div><div className="mt-1 font-bold text-white">{aiState.status} · {aiState.confluenceScore}/100</div><p className="mt-1 text-xs text-slate-400">{aiState.biasSummary}</p></div>
-              <div className="rounded-lg border border-[#1B2430] bg-[#080B0F] p-3"><div className="text-[11px] uppercase tracking-wide text-slate-500">{lang === 'en' ? 'Fundamental context' : 'Konteks fundamental'}</div><div className="mt-1 font-bold text-white">{selectedNewsItem?.title ?? (book?.news?.unavailable ? (lang === 'en' ? 'Economic calendar unavailable' : 'Kalendar ekonomi belum tersedia') : (lang === 'en' ? 'No high or medium impact USD release' : 'Tiada keluaran USD berimpak tinggi atau sederhana'))}</div><p className="mt-1 text-xs text-slate-400">{selectedNewsItem ? 'Sebelum ' + (selectedNewsItem.previous ?? '—') + ' · Ramalan ' + (selectedNewsItem.estimate ?? '—') + ' · Sebenar ' + (selectedNewsItem.actual ?? '—') + ' ' + (selectedNewsItem.unit ?? '') : (book?.news?.unavailable === 'provider_not_configured' ? 'Sumber berita belum disambungkan; tiada bias fundamental dipaparkan.' : 'Maklumat keluaran tiada buat masa ini.')}</p></div>
-            </div>
-            <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 p-3 text-xs text-amber-100">{lang === 'en' ? 'News is shown as sourced data; it does not generate BUY/SELL by itself. Candle patterns provide technical context and use closed M15 candles only.' : 'Berita dipaparkan sebagai data bersumber; ia tidak menjana BUY/SELL dengan sendirinya. Pola candlestick memberi konteks teknikal dan hanya menggunakan lilin M15 yang sudah tutup.'}</div>
-          </section>
+          <NewsPlaybookPanel
+            events={book?.news?.events ?? []}
+            source={book?.news?.source ?? null}
+            updatedAtMs={book?.news?.updatedAtMs ?? null}
+            unavailable={book?.news?.unavailable}
+            nearestSellZone={aiState.nearestSellZone}
+            nearestBuyZone={aiState.nearestBuyZone}
+            lastPrice={snapshot.lastPrice}
+            h1Ema50={mtfTrends.find((t) => t.timeframe === 'H1')?.ema50 ?? null}
+            dailyDeltaPct={dailyDeltaPct}
+            asset={asset}
+            lang={lang}
+            nowMs={book?.serverTime ?? snapshot.updatedAtMs}
+          />
         )}
         {/* TAB 5: PERSONAL P&L CALENDAR */}
         {activeTab === 'pnl' && (
