@@ -104,7 +104,10 @@ export const AgentCouncilPanel: React.FC<AgentCouncilPanelProps> = ({ council, l
           }`}
         >
           {isVeto ? (
-            <span>{isEn ? '🚫 DO NOT ENTER — VETO' : '🚫 JANGAN ENTRY — VETO'}</span>
+            <>
+              <ShieldAlert className="w-3.5 h-3.5" />
+              <span>{isEn ? 'DO NOT ENTER — VETO' : 'JANGAN ENTRY — VETO'}</span>
+            </>
           ) : (
             <>
               <CheckCircle2 className="w-3.5 h-3.5" />

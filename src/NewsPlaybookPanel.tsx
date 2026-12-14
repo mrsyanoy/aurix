@@ -75,8 +75,7 @@ function getCategoryStyles(category: NewsCategory): string {
 function getLeanStyles(lean: NewsBiasLean) {
   if (lean === 'BUY') {
     return {
-      cardAccent:
-        'border-l-4 border-l-[#00E676] shadow-[inset_4px_0_18px_-8px_rgba(0,230,118,0.45)]',
+      cardAccent: 'border-l-4 border-l-[#00E676]',
       bar: 'bg-gradient-to-r from-sky-500 to-[#00E676]',
       pill: 'bg-[#00E676]/15 text-[#00E676] border border-[#00E676]/45',
       pctText: 'text-[#00E676]',
@@ -84,8 +83,7 @@ function getLeanStyles(lean: NewsBiasLean) {
   }
   if (lean === 'SELL') {
     return {
-      cardAccent:
-        'border-l-4 border-l-rose-500 shadow-[inset_4px_0_18px_-8px_rgba(244,63,94,0.45)]',
+      cardAccent: 'border-l-4 border-l-rose-500',
       bar: 'bg-gradient-to-r from-amber-500 to-rose-500',
       pill: 'bg-rose-500/15 text-rose-300 border border-rose-500/45',
       pctText: 'text-rose-400',
@@ -209,13 +207,13 @@ export const NewsPlaybookPanel: React.FC<NewsPlaybookPanelProps> = ({
           <div className="flex items-center gap-2">
             <Newspaper className="w-4 h-4 text-[#00E676]" />
             <h3 className="text-sm font-bold uppercase tracking-wider text-white">
-              {isEn ? `NEWS AI PLAYBOOK · ${assetCode}` : `PLAYBOOK NEWS AI · ${assetCode}`}
+              {isEn ? `NEWS PLAYBOOK · ${assetCode}` : `PLAYBOOK NEWS · ${assetCode}`}
             </h3>
           </div>
           <p className="text-xs text-slate-400">
             {isEn
-              ? 'High & medium impact USD releases mapped directly to live AURIX H1 zones and scenario plans.'
-              : 'Keluaran USD berimpak tinggi & sederhana dipetakan terus kepada zon H1 langsung AURIX dan pelan senario.'}
+              ? 'High & medium impact USD releases mapped to live H1 zones.'
+              : 'Keluaran USD berimpak tinggi & sederhana dipetakan ke zon H1 langsung.'}
           </p>
         </div>
 
@@ -254,8 +252,8 @@ export const NewsPlaybookPanel: React.FC<NewsPlaybookPanelProps> = ({
           <p className="text-xs text-slate-400 max-w-md mx-auto">
             {unavailable === 'provider_not_configured'
               ? isEn
-                ? 'Connect a calendar provider to populate live USD macro playbooks. No fabricated numbers are shown.'
-                : 'Sambungkan sumber kalendar untuk memaparkan playbook makro USD langsung. Tiada angka rekaan dipaparkan.'
+                ? 'Connect a calendar provider to load live USD releases.'
+                : 'Sambungkan sumber kalendar untuk memuatkan keluaran USD langsung.'
               : isEn
                 ? 'No upcoming high or medium impact USD events in the current calendar window. Check back later.'
                 : 'Tiada acara USD berimpak tinggi atau sederhana dalam tetingkap kalendar semasa. Semak semula nanti.'}
@@ -305,15 +303,10 @@ export const NewsPlaybookPanel: React.FC<NewsPlaybookPanelProps> = ({
                   </div>
                 </div>
 
-                {/* Data Row: Event title + Tabular PREV / EST / ACT */}
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#0D131C] border border-[#182230] px-3 py-2.5">
-                  <div className="min-w-0">
-                    <div className="text-[11px] uppercase tracking-wider text-slate-500">
-                      {isEn ? 'USD Macro Release' : 'Keluaran Makro USD'}
-                    </div>
-                    <div className="text-xs sm:text-sm font-semibold text-slate-100 truncate">
-                      {pb.title}
-                    </div>
+                {/* Data Row: Tabular PREV / EST / ACT */}
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#0D131C] border border-[#182230] px-3 py-2">
+                  <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                    {isEn ? 'USD Macro Release' : 'Keluaran Makro USD'}
                   </div>
 
                   <div className="flex items-center gap-4 font-mono tabular-nums text-right">

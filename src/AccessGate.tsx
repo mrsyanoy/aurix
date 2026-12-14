@@ -600,7 +600,7 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
             <button
               type="submit"
               disabled={submitting || !keyInput.trim()}
-              className="w-full py-2.5 max-sm:min-h-12 rounded-xl bg-[#00E676] hover:brightness-110 disabled:opacity-60 text-[#05070A] font-extrabold text-sm transition cursor-pointer flex items-center justify-center gap-2 shadow-[0_0_24px_rgba(0,230,118,0.28)]"
+              className="w-full py-2.5 max-sm:min-h-12 rounded-xl bg-[#00E676] hover:brightness-110 disabled:opacity-60 text-[#05070A] font-extrabold text-sm transition cursor-pointer flex items-center justify-center gap-2"
             >
               <KeyRound className="w-4 h-4" />
               {submitting
@@ -611,9 +611,8 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
             </button>
           </form>
 
-          <div className="text-xs leading-relaxed sm:text-[11px] text-slate-300 sm:text-slate-400 text-center text-balance pt-2 border-t border-white/10 space-y-1">
-            <div>Dilindungi pengesahan pelayan masa nyata · Had tempoh &amp; peranti aktif.</div>
-            <div>Tiada Access Key atau tempoh telah tamat? Sila hubungi Admin.</div>
+          <div className="text-xs leading-relaxed sm:text-[11px] text-slate-300 sm:text-slate-400 text-center text-balance pt-2 border-t border-white/10">
+            Pengesahan pelayan masa nyata · Hubungi Admin jika tiada key atau tamat tempoh.
           </div>
         </div>
       </div>
@@ -684,7 +683,7 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
                 <div>
                   <h2 className="text-sm font-extrabold text-white">Panel Admin · Pengurusan Access Key</h2>
                   <p className="text-[11px] text-slate-400">
-                    Jana key 2 minggu (14 hari), pantau baki masa, reset peranti &amp; sekat akses masa nyata.
+                    Jana key, pantau baki masa, reset peranti &amp; sekat akses.
                   </p>
                 </div>
               </div>
@@ -890,7 +889,7 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Cari key / nama..."
-                      className="w-36 rounded-lg bg-[#05070A] border border-[#243142] px-2.5 py-1 text-[11px] text-white focus:outline-none focus:border-[#00E676]"
+                      className="w-full sm:w-44 rounded-lg bg-[#05070A] border border-[#243142] px-2.5 py-1.5 sm:py-1 text-xs sm:text-[11px] text-white focus:outline-none focus:border-[#00E676]"
                     />
                     <button
                       type="button"

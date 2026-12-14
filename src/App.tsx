@@ -3339,7 +3339,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
             <button
               type="button"
               onClick={() => setShowAlerts(true)}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+              className={`px-2.5 py-1.5 max-sm:min-h-10 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
                 soundAlertsEnabled || armedPriceAlertCount > 0
                   ? 'bg-[#00E676]/12 border-[#00E676]/45 text-[#00E676] hover:bg-[#00E676]/20'
                   : 'bg-[#0E141C] border-[#1E293B] text-slate-300 hover:text-white'
@@ -3379,7 +3379,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               <button
                 type="button"
                 onClick={() => setFeedMode('live_binance')}
-                className={`px-2 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                className={`px-2 py-1 max-sm:min-h-9 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
                   feedMode === 'live_binance'
                     ? 'bg-[#00E676] text-[#05070A]'
                     : 'text-slate-400 hover:text-white'
@@ -3390,7 +3390,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               <button
                 type="button"
                 onClick={() => setFeedMode('demo')}
-                className={`px-2 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                className={`px-2 py-1 max-sm:min-h-9 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
                   feedMode === 'demo'
                     ? 'bg-amber-400 text-[#05070A]'
                     : 'text-slate-400 hover:text-white'
@@ -3405,7 +3405,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               type="button"
               hidden={!!live}
               onClick={() => setIsAutoLive((v) => !v)}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+              className={`px-2.5 py-1.5 max-sm:min-h-10 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
                 isAutoLive
                   ? 'bg-[#00E676]/15 border-[#00E676]/50 text-[#00E676]'
                   : 'bg-[#0E141C] border-[#1E293B] text-slate-200 hover:border-slate-500'
@@ -3419,7 +3419,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
             <button
               type="button"
               onClick={handleStepM15Close}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 bg-[#0E141C] border border-[#1E293B] text-slate-200 hover:border-[#00E676]/60 hover:text-[#00E676] transition-colors cursor-pointer"
+              className="px-2.5 py-1.5 max-sm:min-h-10 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 bg-[#0E141C] border border-[#1E293B] text-slate-200 hover:border-[#00E676]/60 hover:text-[#00E676] transition-colors cursor-pointer"
               title={feedMode === 'live_binance' ? t.refreshLive : t.closeM15}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${feedLoading ? 'animate-spin' : ''}`} />
@@ -3983,7 +3983,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                       ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
                       : aiState.volatility.regime === 'HIGH_VOLATILITY'
                         ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
-                        : 'bg-rose-500/20 text-rose-200 border-rose-400/50 animate-pulse'
+                        : 'bg-rose-500/20 text-rose-200 border-rose-400/50'
                   }`}
                 >
                   {aiState.volatility.defenseMode ? '🛡️ ' : '● '}
@@ -6182,7 +6182,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               <button
                 type="button"
                 onClick={() => setShowInstallModal(false)}
-                className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-[#141C26] cursor-pointer"
+                className="p-2 max-sm:min-h-10 max-sm:min-w-10 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-[#141C26] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -6207,7 +6207,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               <button
                 type="button"
                 onClick={() => setShowInstallModal(false)}
-                className="w-full py-2 rounded-lg bg-[#00E676] text-[#05070A] font-bold text-xs hover:brightness-110 cursor-pointer"
+                className="w-full py-2.5 max-sm:min-h-11 rounded-lg bg-[#00E676] text-[#05070A] font-bold text-xs hover:brightness-110 cursor-pointer"
               >
                 {lang === 'en' ? 'Got it' : 'Faham'}
               </button>
@@ -6230,7 +6230,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               <button
                 type="button"
                 onClick={() => setShowAlerts(false)}
-                className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-[#141C26] cursor-pointer"
+                className="p-2 max-sm:min-h-10 max-sm:min-w-10 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-[#141C26] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -6599,7 +6599,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               <button
                 type="button"
                 onClick={() => setShowSettings(false)}
-                className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-[#1B2430] cursor-pointer"
+                className="p-2 max-sm:min-h-10 max-sm:min-w-10 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-[#1B2430] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
