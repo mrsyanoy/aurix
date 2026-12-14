@@ -132,6 +132,19 @@ const SIDEBAR_NAV_ITEMS: Array<{
   { id: 'leaderboard', labelBm: 'Leaderboard', labelEn: 'Leaderboard', topGroup: 'rekod' },
 ];
 
+export interface PersonalPnlTradeItem {
+  id: string;
+  side: 'BUY' | 'SELL';
+  lot: number;
+  entry: number;
+  exit: number;
+  pips: number;
+  pnlUsd: number;
+  pnlCent?: number;
+  isCent?: boolean;
+  timeMyt: string;
+}
+
 export interface PersonalPnlEntry {
   dateKey: string; // YYYY-MM-DD (MYT)
   pnlUsd: number;
@@ -139,6 +152,7 @@ export interface PersonalPnlEntry {
   trades: number;
   note: string;
   importedIds?: string[];
+  items?: PersonalPnlTradeItem[];
 }
 export type RiskTierId = 'low' | 'medium' | 'high';
 
@@ -2379,6 +2393,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
         trades,
         note: pnlNoteInput.trim(),
         importedIds: pnlEntries[selectedPnlDate]?.importedIds,
+        items: pnlEntries[selectedPnlDate]?.items,
       };
       setPnlEntries((prev) => {
         const next = { ...prev, [selectedPnlDate]: entry };
@@ -2392,6 +2407,89 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
       );
     },
     [pnlUsdInput, pnlPipsInput, pnlTradesInput, pnlNoteInput, selectedPnlDate, lang, showToast, pnlEntries]
+  );
+
+  const handleAppendPnlTrade = useCallback(
+    (trade: Omit<PersonalPnlTradeItem, 'id' | 'timeMyt'>) => {
+      const myt = toMytDate(Date.now());
+      const timeMyt = `${String(myt.getUTCHours()).padStart(2, '0')}:${String(myt.getUTCMinutes()).padStart(2, '0')} MYT`;
+      const newItem: PersonalPnlTradeItem = {
+        ...trade,
+        id: `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        timeMyt,
+      };
+      setPnlEntries((prev) => {
+        const existing = prev[selectedPnlDate];
+        const prevItems = existing?.items ?? [];
+        const items = [...prevItems, newItem];
+        const nextUsd = roundPrice((existing?.pnlUsd ?? 0) + newItem.pnlUsd);
+        const nextPips = Math.round(((existing?.pips ?? 0) + newItem.pips) * 10) / 10;
+        const nextTrades = (existing?.trades ?? 0) + 1;
+        const tradeSummary = `${newItem.side} ${newItem.lot} (${newItem.entry.toFixed(2)}→${newItem.exit.toFixed(2)})`;
+        const nextNote = existing?.note ? `${existing.note} | ${tradeSummary}` : tradeSummary;
+        const updated: PersonalPnlEntry = {
+          dateKey: selectedPnlDate,
+          pnlUsd: nextUsd,
+          pips: nextPips,
+          trades: nextTrades,
+          note: nextNote,
+          importedIds: existing?.importedIds,
+          items,
+        };
+        const next = { ...prev, [selectedPnlDate]: updated };
+        safeStorageSet('xau_cd_personal_pnl', JSON.stringify(next));
+        setPnlUsdInput(nextUsd.toFixed(2));
+        setPnlPipsInput(nextPips.toFixed(1));
+        setPnlTradesInput(String(nextTrades));
+        setPnlNoteInput(nextNote);
+        return next;
+      });
+      showToast(
+        lang === 'en'
+          ? `Trade saved to ${selectedPnlDate} (${newItem.pnlUsd >= 0 ? '+' : '-'}$${Math.abs(newItem.pnlUsd).toFixed(2)})`
+          : `Trade ditambah ke ${selectedPnlDate} (${newItem.isCent && newItem.pnlCent !== undefined ? `${newItem.pnlCent >= 0 ? '+' : ''}${newItem.pnlCent.toFixed(2)} sen` : `${newItem.pnlUsd >= 0 ? '+' : '-'}$${Math.abs(newItem.pnlUsd).toFixed(2)}`})`
+      );
+    },
+    [selectedPnlDate, lang, showToast]
+  );
+
+  const handleRemovePnlTradeItem = useCallback(
+    (dateKey: string, itemId: string) => {
+      setPnlEntries((prev) => {
+        const existing = prev[dateKey];
+        if (!existing?.items) return prev;
+        const target = existing.items.find((x) => x.id === itemId);
+        if (!target) return prev;
+        const remaining = existing.items.filter((x) => x.id !== itemId);
+        const nextTrades = Math.max(0, existing.trades - 1);
+        if (remaining.length === 0 && nextTrades === 0) {
+          const next = { ...prev };
+          delete next[dateKey];
+          safeStorageSet('xau_cd_personal_pnl', JSON.stringify(next));
+          setPnlUsdInput('');
+          setPnlPipsInput('');
+          setPnlTradesInput('1');
+          setPnlNoteInput('');
+          return next;
+        }
+        const nextUsd = roundPrice(existing.pnlUsd - target.pnlUsd);
+        const nextPips = Math.round((existing.pips - target.pips) * 10) / 10;
+        const updated: PersonalPnlEntry = {
+          ...existing,
+          pnlUsd: nextUsd,
+          pips: nextPips,
+          trades: Math.max(remaining.length, nextTrades),
+          items: remaining,
+        };
+        const next = { ...prev, [dateKey]: updated };
+        safeStorageSet('xau_cd_personal_pnl', JSON.stringify(next));
+        setPnlUsdInput(nextUsd.toFixed(2));
+        setPnlPipsInput(nextPips.toFixed(1));
+        setPnlTradesInput(String(updated.trades));
+        return next;
+      });
+    },
+    []
   );
 
   const handleDeletePnlEntry = useCallback(
@@ -5523,18 +5621,32 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                       <button
                         type="button"
                         disabled={!valid}
-                        onClick={() => applyCalcToPnlForm('replace')}
+                        onClick={() => {
+                          if (!valid) return;
+                          handleAppendPnlTrade({
+                            side: pipCalcSide,
+                            lot: lotVal,
+                            entry: entryVal,
+                            exit: exitVal,
+                            pips: Math.round(pips * 10) / 10,
+                            pnlUsd: roundPrice(pnlUsd),
+                            pnlCent: roundPrice(pnlCent),
+                            isCent,
+                          });
+                          setPipCalcEntry('');
+                          setPipCalcExit('');
+                        }}
                         className="px-3 py-1.5 rounded-lg bg-[#00E676] text-[#05070A] font-bold text-xs hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                       >
-                        {lang === 'en' ? 'Fill P&L Form' : 'Isi Borang P&L'}
+                        {lang === 'en' ? '+ Save Trade to Day' : '+ Simpan Trade ke Hari Ini'}
                       </button>
                       <button
                         type="button"
                         disabled={!valid}
-                        onClick={() => applyCalcToPnlForm('add')}
+                        onClick={() => applyCalcToPnlForm('replace')}
                         className="px-3 py-1.5 rounded-lg bg-[#121821] hover:bg-[#1B2430] border border-[#243142] text-slate-200 font-bold text-xs disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                       >
-                        {lang === 'en' ? '+ Add to Day' : '+ Tambah ke Hari Ini'}
+                        {lang === 'en' ? 'Fill Form Only' : 'Isi Borang Sahaja'}
                       </button>
                     </div>
                   </div>
@@ -5689,7 +5801,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                                     isProfit ? 'text-[#00E676]' : isLoss ? 'text-rose-400' : 'text-amber-300'
                                   }`}
                                 >
-                                  {rec.pnlUsd >= 0 ? '+' : '-'}${Math.abs(rec.pnlUsd).toFixed(0)}
+                                  {rec.pnlUsd >= 0 ? '+' : '-'}${Math.abs(rec.pnlUsd) < 10 ? Math.abs(rec.pnlUsd).toFixed(2) : Math.abs(rec.pnlUsd).toFixed(0)}
                                 </div>
                                 <div className="text-[9px] text-slate-400 hidden sm:block truncate">
                                   {rec.pips >= 0 ? '+' : ''}
@@ -5793,6 +5905,76 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                     {lang === 'en' ? 'Save Daily P&L' : 'Simpan P&L Harian'}
                   </button>
                 </form>
+
+                {/* Individual Trade List for Selected Day */}
+                {(pnlEntries[selectedPnlDate]?.items?.length ?? 0) > 0 && (
+                  <div className="pt-3 border-t border-[#18202B] space-y-2">
+                    <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                      <span>
+                        {lang === 'en'
+                          ? `Logged Trades (${pnlEntries[selectedPnlDate].items!.length})`
+                          : `Senarai Trade Hari Ini (${pnlEntries[selectedPnlDate].items!.length})`}
+                      </span>
+                      <span className="font-mono text-[#00E676]">
+                        {pnlEntries[selectedPnlDate].pnlUsd >= 0 ? '+' : '-'}$
+                        {Math.abs(pnlEntries[selectedPnlDate].pnlUsd).toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                      {pnlEntries[selectedPnlDate].items!.map((item, idx) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-[#05070A] border border-[#18202B] px-2.5 py-1.5 text-[11px] font-mono"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-slate-500">#{idx + 1}</span>
+                              <span
+                                className={`font-bold ${
+                                  item.side === 'BUY' ? 'text-[#00E676]' : 'text-rose-400'
+                                }`}
+                              >
+                                {item.side}
+                              </span>
+                              <span className="text-slate-300">{item.lot}</span>
+                              <span className="text-slate-500 text-[10px]">{item.timeMyt}</span>
+                            </div>
+                            <div className="text-[10px] text-slate-400 truncate">
+                              {item.entry.toFixed(2)}→{item.exit.toFixed(2)} ·{' '}
+                              {item.pips >= 0 ? '+' : ''}
+                              {item.pips.toFixed(1)}p
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="text-right leading-tight">
+                              <div
+                                className={`font-bold ${
+                                  item.pnlUsd >= 0 ? 'text-[#00E676]' : 'text-rose-400'
+                                }`}
+                              >
+                                {item.pnlUsd >= 0 ? '+' : '-'}${Math.abs(item.pnlUsd).toFixed(2)}
+                              </div>
+                              {item.isCent && item.pnlCent !== undefined && (
+                                <div className="text-[9.5px] text-amber-300">
+                                  {item.pnlCent >= 0 ? '+' : ''}
+                                  {item.pnlCent.toFixed(2)} sen
+                                </div>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRemovePnlTradeItem(selectedPnlDate, item.id)}
+                              className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 cursor-pointer"
+                              title={lang === 'en' ? 'Remove trade' : 'Padam trade ini'}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </section>
