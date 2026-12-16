@@ -1278,12 +1278,29 @@ export function computeTradeLevels(
     : config.slPips;
   const lotScale = aiState.volatility?.lotScale ?? 1;
 
+  const rawSlPrice = entryPrice - mult * effectiveSlPips * config.usdPerPip;
+  const zoneBuffer = 15 * config.usdPerPip;
+  let slPrice = rawSlPrice;
+  if (aiState.nearestZone && aiState.nearestZone.side === direction) {
+    if (direction === 'BUY') {
+      const outerBuySl = aiState.nearestZone.priceLow - zoneBuffer;
+      if (slPrice > outerBuySl) slPrice = outerBuySl;
+    } else {
+      const outerSellSl = aiState.nearestZone.priceHigh + zoneBuffer;
+      if (slPrice < outerSellSl) slPrice = outerSellSl;
+    }
+  }
+  const actualSlPips = Math.max(
+    effectiveSlPips,
+    Math.round((Math.abs(entryPrice - slPrice) / config.usdPerPip) * 10) / 10
+  );
+
   return {
     direction,
     isPreview,
     entryPrice: roundPrice(entryPrice),
-    slPrice: roundPrice(entryPrice - mult * effectiveSlPips * config.usdPerPip),
-    slPips: effectiveSlPips,
+    slPrice: roundPrice(slPrice),
+    slPips: actualSlPips,
     lotScale,
     tp1Price: roundPrice(entryPrice + mult * config.tp1Pips * config.usdPerPip),
     tp1Pips: config.tp1Pips,

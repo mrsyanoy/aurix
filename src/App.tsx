@@ -2,6 +2,7 @@ import { PushApiContext, SessionControls } from './AccessGate';
 import { AgentCouncilPanel } from './AgentCouncilPanel';
 import { NewsPlaybookPanel, getNextUpcomingNewsBadge } from './NewsPlaybookPanel';
 import { evaluateAgentCouncil } from './council';
+import { computeThirdEyeOverlay } from './thirdEye';
 import { NAS100_CONFIG, type AssetId } from './feedTypes';
 import { useLiveBook } from './liveFeed';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
@@ -994,6 +995,12 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
     height: 430,
   });
   const [showStructure, setShowStructure] = useState(true);
+  const [showThirdEye, setShowThirdEye] = useState(true);
+
+  const thirdEyeOverlay = useMemo(
+    () => (showThirdEye ? computeThirdEyeOverlay(candles, zones, 2) : null),
+    [showThirdEye, candles, zones]
+  );
 
   const dragRef = useRef<{
     active: boolean;
@@ -1340,6 +1347,148 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
       }
     }
 
+    // 5b. ThirdEye SMC Overlay (Parallel Channel, I-BoS/I-CHoCH, Area Signal, Target HH/BUY)
+    if (thirdEyeOverlay) {
+      // Parallel Trend Channel
+      if (thirdEyeOverlay.channel && n > 1) {
+        const ch = thirdEyeOverlay.channel;
+        let sIdx = viewSlice.slice.findIndex((c) => c.time >= ch.startTime);
+        let eIdx = viewSlice.slice.findIndex((c) => c.time >= ch.endTime);
+        if (sIdx < 0) sIdx = 0;
+        if (eIdx < 0) eIdx = n - 1;
+        if (eIdx > sIdx) {
+          const cx1 = idxToX(sIdx);
+          const cx2 = idxToX(eIdx);
+          ctx.save();
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(cx1, priceToY(ch.upperStart));
+          ctx.lineTo(cx2, priceToY(ch.upperEnd));
+          ctx.moveTo(cx1, priceToY(ch.lowerStart));
+          ctx.lineTo(cx2, priceToY(ch.lowerEnd));
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // Internal I-BoS / I-CHoCH dashed tags
+      for (const ist of thirdEyeOverlay.internalStructures) {
+        if (ist.breakTime < firstVisTime || ist.originTime > lastVisTime) continue;
+        const y = priceToY(ist.price);
+        if (y < CHART_PAD.top || y > CHART_PAD.top + plotH) continue;
+        let sIdx = viewSlice.slice.findIndex((c) => c.time >= ist.originTime);
+        let eIdx = viewSlice.slice.findIndex((c) => c.time >= ist.breakTime);
+        if (sIdx < 0) sIdx = 0;
+        if (eIdx < 0) eIdx = n - 1;
+        if (eIdx <= sIdx) eIdx = Math.min(n - 1, sIdx + 2);
+        const x1 = idxToX(sIdx);
+        const x2 = idxToX(eIdx);
+
+        ctx.save();
+        ctx.strokeStyle = 'rgba(203, 213, 225, 0.5)';
+        ctx.lineWidth = 0.9;
+        ctx.setLineDash([2, 2]);
+        ctx.beginPath();
+        ctx.moveTo(x1, y);
+        ctx.lineTo(x2, y);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.font = '600 8px Inter, ui-monospace, monospace';
+        const tw = ctx.measureText(ist.type).width + 8;
+        const lx = Math.min(CHART_PAD.left + plotW - tw - 6, Math.max(CHART_PAD.left + 6, (x1 + x2) / 2 - tw / 2));
+        const ly = ist.direction === 'BUY' ? y - 13 : y + 2;
+        const collides = placedStructBoxes.some(
+          (b) => lx < b.x + b.w + 4 && lx + tw + 4 > b.x && ly < b.y + b.h + 2 && ly + 12 + 2 > b.y
+        );
+        if (!collides) {
+          placedStructBoxes.push({ x: lx, y: ly, w: tw, h: 12 });
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+          ctx.beginPath();
+          ctx.roundRect(lx, ly, tw, 12, 2);
+          ctx.fill();
+          ctx.fillStyle = ist.type === 'I-CHoCH' ? '#38BDF8' : '#CBD5E1';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(ist.type, lx + tw / 2, ly + 6.5);
+        }
+      }
+
+      // Target HH = SELL & Target Signal BUY badges
+      const drawTargetPill = (zone: PriceZone | null, text: string, bg: string, border: string, fg: string, isTop: boolean) => {
+        if (!zone) return;
+        const y = priceToY(isTop ? zone.priceHigh : zone.priceLow);
+        if (y < CHART_PAD.top || y > CHART_PAD.top + plotH) return;
+        ctx.save();
+        ctx.font = '700 9.5px Inter, ui-monospace, monospace';
+        const bw = ctx.measureText(text).width + 14;
+        const bh = 18;
+        const bx = CHART_PAD.left + 8;
+        const by = Math.max(CHART_PAD.top + 4, Math.min(CHART_PAD.top + plotH - bh - 4, isTop ? y - 2 : y - bh + 2));
+        ctx.fillStyle = bg;
+        ctx.strokeStyle = border;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = fg;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, bx + 7, by + bh / 2 + 0.5);
+        ctx.restore();
+      };
+
+      drawTargetPill(
+        thirdEyeOverlay.targetSellZone,
+        'Target HH = SELL',
+        'rgba(153, 27, 27, 0.92)',
+        'rgba(251, 113, 133, 0.85)',
+        '#FFFFFF',
+        true
+      );
+      drawTargetPill(
+        thirdEyeOverlay.targetBuyZone,
+        'Target Signal BUY',
+        'rgba(5, 150, 105, 0.92)',
+        'rgba(0, 230, 118, 0.9)',
+        '#FFFFFF',
+        false
+      );
+
+      // Area Signal callout lines & orange tags
+      for (const area of thirdEyeOverlay.areaSignals) {
+        const ay = priceToY(area.price);
+        if (ay < CHART_PAD.top + 10 || ay > CHART_PAD.top + plotH - 10) continue;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(249, 115, 22, 0.55)';
+        ctx.lineWidth = 0.9;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(CHART_PAD.left + plotW * 0.45, ay);
+        ctx.lineTo(CHART_PAD.left + plotW, ay);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.save();
+        ctx.font = '700 9px Inter, ui-monospace, monospace';
+        const tw = ctx.measureText(area.label).width + 12;
+        const bh = 16;
+        const bx = CHART_PAD.left + plotW - tw - 8;
+        const by = Math.max(CHART_PAD.top + 4, Math.min(CHART_PAD.top + plotH - bh - 4, ay - bh / 2));
+        ctx.fillStyle = 'rgba(234, 88, 12, 0.92)';
+        ctx.beginPath();
+        ctx.roundRect(bx, by, tw, bh, 3);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(area.label, bx + 6, by + bh / 2 + 0.5);
+        ctx.restore();
+      }
+    }
+
     // 6. Candlesticks (Crisp TradingView proportions — clear bodies even on tight M5/M15 ticks)
     const candleW = Math.max(4, Math.min(13, stepX * 0.68));
     for (let i = 0; i < n; i++) {
@@ -1550,6 +1699,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
     currentPrice,
     showEma,
     showStructure,
+    thirdEyeOverlay,
     hoverInfo,
     timeframe,
   ]);
@@ -1770,6 +1920,17 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
             >
               BOS · CHoCH
             </button>
+            <button
+              type="button"
+              onClick={() => setShowThirdEye((prev) => !prev)}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                showThirdEye
+                  ? 'bg-orange-500/15 border-orange-400/50 text-orange-300'
+                  : 'bg-[#121821] border-[#1E293B] text-slate-400 hover:text-white'
+              }`}
+            >
+              ThirdEye
+            </button>
             <div className="h-4 w-px bg-[#1E293B] mx-0.5 hidden sm:block" />
 
             <button
@@ -1861,6 +2022,23 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
             style={{ cursor: cursorStyle }}
             className="w-full h-full block touch-none"
           />
+
+          {thirdEyeOverlay && (
+            <div className="pointer-events-none absolute bottom-7 left-1/2 -translate-x-1/2 bg-[#080B0F]/90 border border-[#243142] rounded-full px-3 py-1 text-[10.5px] font-mono text-slate-300 flex items-center gap-2 shadow-lg">
+              <span className="text-slate-400">Trend Strength:</span>
+              <span
+                className={`font-bold ${
+                  thirdEyeOverlay.trendDirection === 'BULL'
+                    ? 'text-[#00E676]'
+                    : thirdEyeOverlay.trendDirection === 'BEAR'
+                      ? 'text-rose-400'
+                      : 'text-amber-300'
+                }`}
+              >
+                {thirdEyeOverlay.trendStrengthLabel} ({thirdEyeOverlay.trendDirection})
+              </span>
+            </div>
+          )}
 
           {hoverInfo && (
             <div className="pointer-events-none absolute top-2.5 left-3 bg-[#0B0F14]/95 border border-[#243142] rounded-lg px-3 py-2 text-[11px] shadow-xl backdrop-blur-sm">
