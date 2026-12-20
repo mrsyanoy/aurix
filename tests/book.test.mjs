@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { tick, readFeed } from '../worker/book.ts';
+import { DEFAULT_CONFIG } from '../src/engine.ts';
 import { bars } from '../worker/market.ts';
 import worker from '../worker/index.js';
 import { snapshot, closeMs, minute } from './fixture.mjs';
@@ -23,7 +24,7 @@ test('customer and admin see identical, frozen records before and after settleme
   assert.equal((await post(client,'/verify')).status,200);
   assert.equal((await post({...client,deviceId:'other'})).status,403);
   assert.equal((await post({key:client.key})).status,403);
-  await tick(env.SIGNALS, closeMs, market);
+  await tick(env.SIGNALS, closeMs, market, undefined, DEFAULT_CONFIG);
   const read = async auth => {
     const result = await post(auth);
     assert.equal(result.status,200);
@@ -35,7 +36,7 @@ test('customer and admin see identical, frozen records before and after settleme
   assert.deepEqual(first, await read(admin));
   assert.equal(first.history.length,0);
   assert.equal(first.feed.active.entryPrice,2329.5);
-  await tick(env.SIGNALS,closeMs + minute,market);
+  await tick(env.SIGNALS,closeMs + minute,market,undefined,DEFAULT_CONFIG);
   const second = await read(client);
   assert.deepEqual(second, await read(admin));
   assert.equal(second.feed.active,null);
@@ -50,8 +51,8 @@ test('customer and admin see identical, frozen records before and after settleme
 test('duplicate cron calls and retries append exactly one result, with incremental reads', async () => {
   const db = makeDB();
   for (const now of [closeMs,closeMs+minute]) {
-    await Promise.all([tick(db,now,market), tick(db,now,market)]);
-    await tick(db,now+900,market);
+    await Promise.all([tick(db,now,market,undefined,DEFAULT_CONFIG), tick(db,now,market,undefined,DEFAULT_CONFIG)]);
+    await tick(db,now+900,market,undefined,DEFAULT_CONFIG);
   }
   const {feed,history} = await readFeed(db);
   assert.equal(history.length,1);
@@ -63,32 +64,32 @@ test('duplicate cron calls and retries append exactly one result, with increment
 
 test('ambiguous bars, failures and missed publication times never turn into performance', async () => {
   const db = makeDB();
-  await tick(db,closeMs,market);
-  await assert.rejects(tick(db,closeMs+minute,{...market,bars:async()=>{throw Error('no data')}}));
+  await tick(db,closeMs,market,undefined,DEFAULT_CONFIG);
+  await assert.rejects(tick(db,closeMs+minute,{...market,bars:async()=>{throw Error('no data')}},undefined,DEFAULT_CONFIG));
   assert.ok((await readFeed(db)).feed.active);
-  await tick(db,closeMs+minute,{...market,bars:async()=>[{time:closeMs,low:2290,high:2330}]});
+  await tick(db,closeMs+minute,{...market,bars:async()=>[{time:closeMs,low:2290,high:2330}]},undefined,DEFAULT_CONFIG);
   const {feed,history} = await readFeed(db);
   assert.equal(feed.active,null);
   assert.equal(feed.ambiguous,1);
   assert.equal(history.length,0);
   assert.equal(db.sql.prepare('SELECT state FROM signal_log').get().state,'ambiguous');
   const late = makeDB();
-  await tick(late,closeMs+minute*2,market);
+  await tick(late,closeMs+minute*2,market,undefined,DEFAULT_CONFIG);
   assert.equal((await readFeed(late)).feed.active,null);
 });
 
 test('a delayed settlement replays all missing closed minutes exactly once',async () => {
   const db=makeDB();
-  await tick(db,closeMs,market);
+  await tick(db,closeMs,market,undefined,DEFAULT_CONFIG);
   const calls=[];
   const end=closeMs+1010*minute;
   const slow={...market,bars: async (tf, step, until, n)=>{
     calls.push(n);
     return (await market.bars(tf,step,until,n)).map(c=>({...c,high:c.time>=end-minute?2325:2316}));
   }};
-  await tick(db,end,slow);
+  await tick(db,end,slow,undefined,DEFAULT_CONFIG);
   assert.equal((await readFeed(db)).feed.updatedAtMs,closeMs);
-  await tick(db,end,slow);
+  await tick(db,end,slow,undefined,DEFAULT_CONFIG);
   assert.deepEqual(calls,[1000,10]);
   assert.equal((await readFeed(db)).history[0].closedAtMs,end);
 });
@@ -101,8 +102,8 @@ test('unexpected candle gaps fail closed', async t => {
 
 test('a hit that might predate publication is never counted as a win', async () => {
   const db = makeDB();
-  await tick(db, closeMs + 12000, market);
-  await tick(db, closeMs + minute, market);
+  await tick(db, closeMs + 12000, market, undefined, DEFAULT_CONFIG);
+  await tick(db, closeMs + minute, market, undefined, DEFAULT_CONFIG);
   const {feed, history} = await readFeed(db);
   assert.equal(feed.ambiguous, 1);
   assert.equal(history.length, 0);
@@ -119,4 +120,13 @@ test('health confirms an initialized, fresh feed without revealing signal or acc
   assert.equal(status.signalsReady,true);
   assert.equal(status.feed,undefined);
   assert.equal(status.adminKey,undefined);
+});
+
+test('tick defaults to XAU_MASTER_CONFIG and keeps legacy non-CHoCH fixtures in WAIT', async () => {
+  const db = makeDB();
+  await tick(db, closeMs, market);
+  const { feed } = await readFeed(db);
+  assert.equal(feed.active, null);
+  assert.equal(feed.ai.status, 'WAIT');
+  assert.match(feed.ai.biasSummary, /XAU Master/);
 });

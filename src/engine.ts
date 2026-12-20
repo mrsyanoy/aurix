@@ -43,7 +43,7 @@ export interface PriceZone {
   midpoint: number;
   touches: number;
   originTime: number;
-  source: 'H1 Swing' | 'H1 Base S/D';
+  source: 'H1 Swing' | 'H1 Base S/D' | 'Target Signal' | 'Area Signal';
   active: boolean;
 }
 
@@ -190,6 +190,8 @@ export interface EngineConfig {
   zoneWidthPips: number; // Default 30
   usdPerPip: number; // Default 0.10
   confluenceThreshold: number; // Default 60
+  /** 'legacy' = SNR Klasik zones (default, used by tests). 'xauMaster' = XAU Master Confluence. */
+  zoneEngine?: 'legacy' | 'xauMaster';
   brokerOffsetUsd: number;
   slPips: number; // Fixed 60
   tp1Pips: number; // Fixed 30
@@ -231,6 +233,9 @@ export const DEFAULT_CONFIG: EngineConfig = {
   tp3Pips: 100,
 };
 
+/** Live configuration: XAU Master Confluence zones, structure and signals. Rollback = use DEFAULT_CONFIG. */
+export const XAU_MASTER_CONFIG: EngineConfig = { ...DEFAULT_CONFIG, zoneEngine: 'xauMaster' };
+
 export const KILLZONE_DEFINITIONS: Omit<KillzoneWindow, 'isActive'>[] = [
   { id: 'asia' as const, shortTag: 'ASIA' as const, name: 'Asia', startHour: 8, endHour: 11, label: '08:00–11:00 MYT' },
   { id: 'london' as const, shortTag: 'LDN' as const, name: 'London', startHour: 15, endHour: 18, label: '15:00–18:00 MYT' },
@@ -254,6 +259,8 @@ export function getSignalGrade(score: number): 'A+' | 'A' | 'B' {
 }
 
 export function formatZoneBadgeLabel(z: PriceZone): string {
+  if (z.source === 'Target Signal') return z.side === 'SELL' ? 'Target Signal SELL' : 'Target Signal BUY';
+  if (z.source === 'Area Signal') return 'Area Signal';
   if (z.type === 'SBR') return `SBR · S→R`;
   if (z.type === 'RBS') return `RBS · R→S`;
   return `${z.type} ×${z.touches}`;
@@ -584,7 +591,7 @@ export function detectH1Zones(
     origSide: SignalDirection;
     originTime: number;
     weight: number;
-    source: 'H1 Swing' | 'H1 Base S/D';
+    source: 'H1 Swing' | 'H1 Base S/D' | 'Target Signal' | 'Area Signal';
   }
 
   const pivots: WickPivot[] = [];
@@ -657,7 +664,7 @@ export function detectH1Zones(
     hadBuyPivot: boolean;
     hadSellPivot: boolean;
     originTime: number;
-    source: 'H1 Swing' | 'H1 Base S/D';
+    source: 'H1 Swing' | 'H1 Base S/D' | 'Target Signal' | 'Area Signal';
     pivotCount: number;
   }
 
@@ -1280,14 +1287,16 @@ export function computeTradeLevels(
 
   const rawSlPrice = entryPrice - mult * effectiveSlPips * config.usdPerPip;
   const zoneBuffer = 15 * config.usdPerPip;
+  // Never let a zone drag the stop further than 2.5x the base stop distance.
+  const maxClampUsd = 2.5 * effectiveSlPips * config.usdPerPip;
   let slPrice = rawSlPrice;
   if (aiState.nearestZone && aiState.nearestZone.side === direction) {
     if (direction === 'BUY') {
       const outerBuySl = aiState.nearestZone.priceLow - zoneBuffer;
-      if (slPrice > outerBuySl) slPrice = outerBuySl;
+      if (slPrice > outerBuySl && entryPrice - outerBuySl <= maxClampUsd) slPrice = outerBuySl;
     } else {
       const outerSellSl = aiState.nearestZone.priceHigh + zoneBuffer;
-      if (slPrice < outerSellSl) slPrice = outerSellSl;
+      if (slPrice < outerSellSl && outerSellSl - entryPrice <= maxClampUsd) slPrice = outerSellSl;
     }
   }
   const actualSlPips = Math.max(

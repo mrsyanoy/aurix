@@ -1,6 +1,6 @@
 import { evaluateClosed, settle, type LiveSignal } from './strategy.ts';
+import { TF_DURATION_MS, XAU_MASTER_CONFIG, type AIEngineResult, type EngineConfig, type FeedSnapshot, type SignalRecord } from '../src/engine.ts';
 import { bars, marketSnapshot, minute } from './market.ts';
-import { TF_DURATION_MS, type AIEngineResult, type FeedSnapshot, type SignalRecord } from '../src/engine.ts';
 
 import type { SignalFeed } from '../src/feedTypes.ts';
 
@@ -21,7 +21,7 @@ const waiting = (ai: AIEngineResult): AIEngineResult => ({
 // Cron is the only writer. A missed run may settle an already issued signal,
 // but cannot manufacture trades or wins for an earlier, unpublished setup.
 export async function advance(prev: SignalFeed | null, now: number,
-  market = liveMarket, vetoCheck?: VetoCheck): Promise<Change | null> {
+  market = liveMarket, vetoCheck?: VetoCheck, config: EngineConfig = XAU_MASTER_CONFIG): Promise<Change | null> {
   const end = now - now % minute;
   if (prev && end <= prev.updatedAtMs) return null;
   const boundary = end - end % m15;
@@ -62,7 +62,7 @@ export async function advance(prev: SignalFeed | null, now: number,
   }
 
   if (!active && newBoundary) {
-    const decision = evaluateClosed(snapshot, boundary);
+    const decision = evaluateClosed(snapshot, boundary, config);
     ai = decision.ai;
     // Publish only on a fresh boundary. No retroactive trades on startup.
     const publishedAtMs = market === liveMarket ? Date.now() : now;
@@ -89,11 +89,11 @@ export async function advance(prev: SignalFeed | null, now: number,
 
 // D1 batches are atomic. Guard all writes by the same previous revision so
 // two concurrent cron runs cannot overwrite one another or double-count a win.
-export async function tick(db: D1Database, now: number, market?: Parameters<typeof advance>[2], vetoCheck?: VetoCheck) {
+export async function tick(db: D1Database, now: number, market?: Parameters<typeof advance>[2], vetoCheck?: VetoCheck, config: EngineConfig = XAU_MASTER_CONFIG) {
   const row = await db.prepare('SELECT revision,payload FROM signal_state WHERE id=1')
     .first<{revision: number, payload: string | null}>();
   if (!row) throw new Error('Apply worker/schema.sql first');
-  const change = await advance(row.payload ? JSON.parse(row.payload) : null, now, market, vetoCheck);
+  const change = await advance(row.payload ? JSON.parse(row.payload) : null, now, market, vetoCheck, config);
   if (!change) return;
   const guard = ' AND (SELECT revision FROM signal_state WHERE id=1)=?';
   const batch = [];

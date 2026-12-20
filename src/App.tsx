@@ -2,7 +2,7 @@ import { PushApiContext, SessionControls } from './AccessGate';
 import { AgentCouncilPanel } from './AgentCouncilPanel';
 import { NewsPlaybookPanel, getNextUpcomingNewsBadge } from './NewsPlaybookPanel';
 import { evaluateAgentCouncil } from './council';
-import { computeThirdEyeOverlay } from './thirdEye';
+import { applyXauMasterDecision, evaluateXauMaster, resolveStructures, resolveZones, usesXauMaster } from './xauMaster';
 import { NAS100_CONFIG, type AssetId } from './feedTypes';
 import { useLiveBook } from './liveFeed';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
@@ -77,7 +77,7 @@ import type {
   IPriceFeedProvider,
 } from './engine';
 import {
-  DEFAULT_CONFIG,
+  XAU_MASTER_CONFIG,
   KILLZONE_DEFINITIONS,
   MYT_OFFSET_MS,
   toMytDate,
@@ -88,7 +88,6 @@ import {
   aggregateCandles,
   calculateEMA,
   computeMTFTrends,
-  detectH1Zones,
   detectMarketStructure,
   detectBreakoutMarkers,
   getKillzoneStatus,
@@ -944,6 +943,8 @@ interface CandlestickChartProps {
   onToggleEma: () => void;
   lang: UiLang;
   tvSymbol?: string;
+  htfCandles: Candle[];
+  useXauMaster: boolean;
 }
 
 const TV_INTERVAL_MAP: Record<ChartTimeframe, string> = {
@@ -975,6 +976,8 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
   onToggleEma,
   lang,
   tvSymbol = 'PEPPERSTONE:XAUUSD',
+  htfCandles,
+  useXauMaster,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -995,12 +998,17 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
     height: 430,
   });
   const [showStructure, setShowStructure] = useState(true);
-  const [showThirdEye, setShowThirdEye] = useState(true);
+  const [showXauMaster, setShowXauMaster] = useState(true);
 
-  const thirdEyeOverlay = useMemo(
-    () => (showThirdEye ? computeThirdEyeOverlay(candles, zones, 2) : null),
-    [showThirdEye, candles, zones]
-  );
+  // XAU Master runs on closed candles only, so it never repaints.
+  const xmOverlay = useMemo(() => {
+    if (!useXauMaster || !showXauMaster) return null;
+    const tfMs = TF_DURATION_MS[timeframe];
+    const closed = candles.filter((c) => c.time + tfMs <= updatedAtMs);
+    const htfClosed = htfCandles.filter((c) => c.time + TF_DURATION_MS.H1 <= updatedAtMs);
+    return evaluateXauMaster(closed, htfClosed, { smcEnabled: timeframe !== 'H4' }, { tfMs, htfTfMs: TF_DURATION_MS.H1 });
+  }, [useXauMaster, showXauMaster, candles, htfCandles, timeframe, updatedAtMs]);
+  const drawZones = xmOverlay ? xmOverlay.zones : zones;
 
   const dragRef = useRef<{
     active: boolean;
@@ -1186,7 +1194,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
 
     // 3. H1 Confirmed BUY (Sky/Blue) & SELL (Rose/Red) Zones — Sleek TradingView Glass Style
     const placedZoneYs: number[] = [];
-    const orderedZones = zones
+    const orderedZones = drawZones
       .slice()
       .sort((a, b) => {
         const aNear = a.id === nearestBuyZone?.id || a.id === nearestSellZone?.id ? 1 : 0;
@@ -1201,7 +1209,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
       if (yBot < CHART_PAD.top || yTop > CHART_PAD.top + plotH) continue;
 
       const isBuy = z.side === 'BUY';
-      const isNearest = z.id === nearestBuyZone?.id || z.id === nearestSellZone?.id;
+      const isNearest = xmOverlay !== null || z.id === nearestBuyZone?.id || z.id === nearestSellZone?.id;
 
       // Subtle left-to-right gradient fill so candles stay super crisp
       const grad = ctx.createLinearGradient(CHART_PAD.left, 0, CHART_PAD.left + plotW, 0);
@@ -1286,7 +1294,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
     const lastVisTime = viewSlice.slice[n - 1]?.time ?? 0;
     const placedStructBoxes: Array<{ x: number; y: number; w: number; h: number }> = [];
 
-    if (showStructure) {
+    if (showStructure && !xmOverlay) {
       for (const s of structures) {
         if (s.breakTime < firstVisTime || s.originTime > lastVisTime) continue;
         const y = priceToY(s.price);
@@ -1347,146 +1355,158 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
       }
     }
 
-    // 5b. ThirdEye SMC Overlay (Parallel Channel, I-BoS/I-CHoCH, Area Signal, Target HH/BUY)
-    if (thirdEyeOverlay) {
-      // Parallel Trend Channel
-      if (thirdEyeOverlay.channel && n > 1) {
-        const ch = thirdEyeOverlay.channel;
-        let sIdx = viewSlice.slice.findIndex((c) => c.time >= ch.startTime);
-        let eIdx = viewSlice.slice.findIndex((c) => c.time >= ch.endTime);
-        if (sIdx < 0) sIdx = 0;
-        if (eIdx < 0) eIdx = n - 1;
-        if (eIdx > sIdx) {
-          const cx1 = idxToX(sIdx);
-          const cx2 = idxToX(eIdx);
+    // 5b. XAU Master overlay (Pine port): trend channel, i-BoS / i-CHoCH, Area Signals, Buy/Sell labels, Target Signal pills
+    if (xmOverlay) {
+      const toLocal = (idx: number) => idx - viewSlice.startIdx;
+
+      // Shaded trend channel (linear regression +/- deviation)
+      const ch = xmOverlay.channel;
+      if (ch) {
+        const i0 = Math.max(ch.startIndex, viewSlice.startIdx);
+        const i1 = Math.min(ch.endIndex, viewSlice.startIdx + n - 1);
+        if (i1 > i0) {
+          const span = Math.max(1, ch.endIndex - ch.startIndex);
+          const slope = (ch.midEnd - ch.midStart) / span;
+          const priceAt = (idx: number, off: number) => ch.midStart + slope * (idx - ch.startIndex) + off;
+          const x0 = idxToX(toLocal(i0));
+          const x1 = idxToX(toLocal(i1));
           ctx.save();
-          ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
-          ctx.lineWidth = 1.1;
+          ctx.fillStyle = 'rgba(120, 123, 134, 0.09)';
           ctx.beginPath();
-          ctx.moveTo(cx1, priceToY(ch.upperStart));
-          ctx.lineTo(cx2, priceToY(ch.upperEnd));
-          ctx.moveTo(cx1, priceToY(ch.lowerStart));
-          ctx.lineTo(cx2, priceToY(ch.lowerEnd));
+          ctx.moveTo(x0, priceToY(priceAt(i0, ch.deviation)));
+          ctx.lineTo(x1, priceToY(priceAt(i1, ch.deviation)));
+          ctx.lineTo(x1, priceToY(priceAt(i1, -ch.deviation)));
+          ctx.lineTo(x0, priceToY(priceAt(i0, -ch.deviation)));
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(120, 123, 134, 0.55)';
+          ctx.lineWidth = 1;
+          for (const off of [ch.deviation, -ch.deviation]) {
+            ctx.beginPath();
+            ctx.moveTo(x0, priceToY(priceAt(i0, off)));
+            ctx.lineTo(x1, priceToY(priceAt(i1, off)));
+            ctx.stroke();
+          }
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(x0, priceToY(priceAt(i0, 0)));
+          ctx.lineTo(x1, priceToY(priceAt(i1, 0)));
           ctx.stroke();
           ctx.restore();
         }
       }
 
-      // Internal I-BoS / I-CHoCH dashed tags
-      for (const ist of thirdEyeOverlay.internalStructures) {
-        if (ist.breakTime < firstVisTime || ist.originTime > lastVisTime) continue;
-        const y = priceToY(ist.price);
-        if (y < CHART_PAD.top || y > CHART_PAD.top + plotH) continue;
-        let sIdx = viewSlice.slice.findIndex((c) => c.time >= ist.originTime);
-        let eIdx = viewSlice.slice.findIndex((c) => c.time >= ist.breakTime);
-        if (sIdx < 0) sIdx = 0;
-        if (eIdx < 0) eIdx = n - 1;
-        if (eIdx <= sIdx) eIdx = Math.min(n - 1, sIdx + 2);
-        const x1 = idxToX(sIdx);
-        const x2 = idxToX(eIdx);
+      // i-BoS / i-CHoCH tags
+      if (showStructure) {
+        for (const tag of xmOverlay.tags) {
+          if (tag.breakTime < firstVisTime || tag.originTime > lastVisTime) continue;
+          const y = priceToY(tag.price);
+          if (y < CHART_PAD.top || y > CHART_PAD.top + plotH) continue;
+          let sLocal = viewSlice.slice.findIndex((c) => c.time >= tag.originTime);
+          if (sLocal < 0) sLocal = 0;
+          const eLocal = Math.min(n - 1, Math.max(sLocal + 1, toLocal(tag.breakIndex)));
+          const x1 = idxToX(sLocal);
+          const x2 = idxToX(eLocal);
+          const isChoch = tag.type === 'i-CHoCH';
+          const col = tag.direction === 'BUY' ? '#34D399' : '#FB7185';
 
-        ctx.save();
-        ctx.strokeStyle = 'rgba(203, 213, 225, 0.5)';
-        ctx.lineWidth = 0.9;
-        ctx.setLineDash([2, 2]);
-        ctx.beginPath();
-        ctx.moveTo(x1, y);
-        ctx.lineTo(x2, y);
-        ctx.stroke();
-        ctx.restore();
-
-        ctx.font = '600 8px Inter, ui-monospace, monospace';
-        const tw = ctx.measureText(ist.type).width + 8;
-        const lx = Math.min(CHART_PAD.left + plotW - tw - 6, Math.max(CHART_PAD.left + 6, (x1 + x2) / 2 - tw / 2));
-        const ly = ist.direction === 'BUY' ? y - 13 : y + 2;
-        const collides = placedStructBoxes.some(
-          (b) => lx < b.x + b.w + 4 && lx + tw + 4 > b.x && ly < b.y + b.h + 2 && ly + 12 + 2 > b.y
-        );
-        if (!collides) {
-          placedStructBoxes.push({ x: lx, y: ly, w: tw, h: 12 });
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+          ctx.save();
+          ctx.strokeStyle = col;
+          ctx.globalAlpha = 0.8;
+          ctx.lineWidth = 1;
+          ctx.setLineDash(isChoch ? [4, 3] : []);
           ctx.beginPath();
-          ctx.roundRect(lx, ly, tw, 12, 2);
-          ctx.fill();
-          ctx.fillStyle = ist.type === 'I-CHoCH' ? '#38BDF8' : '#CBD5E1';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(ist.type, lx + tw / 2, ly + 6.5);
+          ctx.moveTo(x1, y);
+          ctx.lineTo(x2, y);
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.font = '600 8.5px Inter, ui-monospace, monospace';
+          const tw = ctx.measureText(tag.type).width + 8;
+          const lx = Math.min(CHART_PAD.left + plotW - tw - 6, Math.max(CHART_PAD.left + 6, (x1 + x2) / 2 - tw / 2));
+          const ly = tag.direction === 'BUY' ? y - 14 : y + 2;
+          const clash = placedStructBoxes.some(
+            (b) => lx < b.x + b.w + 4 && lx + tw + 4 > b.x && ly < b.y + b.h + 2 && ly + 12 + 2 > b.y
+          );
+          if (!clash) {
+            placedStructBoxes.push({ x: lx, y: ly, w: tw, h: 12 });
+            ctx.fillStyle = 'rgba(8, 12, 18, 0.88)';
+            ctx.beginPath();
+            ctx.roundRect(lx, ly, tw, 12, 2);
+            ctx.fill();
+            ctx.fillStyle = col;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(tag.type, lx + tw / 2, ly + 6.5);
+          }
         }
       }
 
-      // Target HH = SELL & Target Signal BUY badges
-      const drawTargetPill = (zone: PriceZone | null, text: string, bg: string, border: string, fg: string, isTop: boolean) => {
+      // Area Signals: orange boxes extended to the right margin with a right-aligned label
+      const placedAreaLabels: number[] = [];
+      for (const area of xmOverlay.areaSignals) {
+        const createdLocal = toLocal(area.createdIndex);
+        if (createdLocal > n - 1) continue;
+        const yTop = priceToY(area.top);
+        const yBot = priceToY(area.bottom);
+        if (yBot < CHART_PAD.top || yTop > CHART_PAD.top + plotH) continue;
+        const startX = idxToX(Math.max(0, createdLocal - 1)) - stepX / 2;
+        const endX = CHART_PAD.left + plotW;
+        const boxH = Math.max(3, yBot - yTop);
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(255, 109, 0, 0.16)';
+        ctx.fillRect(startX, yTop, endX - startX, boxH);
+        ctx.strokeStyle = 'rgba(255, 109, 0, 0.5)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(startX, yTop, endX - startX, boxH);
+        ctx.restore();
+
+        const text = `Area Signal : ${area.price.toFixed(2)}`;
+        ctx.save();
+        ctx.font = '700 9px Inter, ui-monospace, monospace';
+        const tw = ctx.measureText(text).width + 12;
+        const bh = 16;
+        const bx = CHART_PAD.left + plotW - tw - 8;
+        let by = Math.max(CHART_PAD.top + 4, Math.min(CHART_PAD.top + plotH - bh - 4, (yTop + yBot) / 2 - bh / 2));
+        while (placedAreaLabels.some((py) => Math.abs(py - by) < bh + 2) && by < CHART_PAD.top + plotH - bh - 4) by += bh + 2;
+        placedAreaLabels.push(by);
+        ctx.fillStyle = 'rgba(234, 88, 12, 0.94)';
+        ctx.beginPath();
+        ctx.roundRect(bx, by, tw, bh, 3);
+        ctx.fill();
+        ctx.fillStyle = '#05070A';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, bx + 6, by + bh / 2 + 0.5);
+        ctx.restore();
+      }
+
+      // Target Signal pills sit on the swing high / swing low bar
+      const drawTargetPill = (zone: PriceZone | null, text: string, bg: string, above: boolean) => {
         if (!zone) return;
-        const y = priceToY(isTop ? zone.priceHigh : zone.priceLow);
+        const y = priceToY(above ? zone.priceHigh : zone.priceLow);
         if (y < CHART_PAD.top || y > CHART_PAD.top + plotH) return;
+        let local = viewSlice.slice.findIndex((c) => c.time >= zone.originTime);
+        if (local < 0) local = n - 1;
         ctx.save();
         ctx.font = '700 9.5px Inter, ui-monospace, monospace';
         const bw = ctx.measureText(text).width + 14;
         const bh = 18;
-        const bx = CHART_PAD.left + 8;
-        const by = Math.max(CHART_PAD.top + 4, Math.min(CHART_PAD.top + plotH - bh - 4, isTop ? y - 2 : y - bh + 2));
+        const bx = Math.max(CHART_PAD.left + 6, Math.min(CHART_PAD.left + plotW - bw - 6, idxToX(local) - bw / 2));
+        const by = Math.max(CHART_PAD.top + 4, Math.min(CHART_PAD.top + plotH - bh - 4, above ? y - bh - 3 : y + 3));
         ctx.fillStyle = bg;
-        ctx.strokeStyle = border;
-        ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.roundRect(bx, by, bw, bh, 4);
         ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = fg;
+        ctx.fillStyle = '#FFFFFF';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.fillText(text, bx + 7, by + bh / 2 + 0.5);
         ctx.restore();
       };
-
-      drawTargetPill(
-        thirdEyeOverlay.targetSellZone,
-        'Target HH = SELL',
-        'rgba(153, 27, 27, 0.92)',
-        'rgba(251, 113, 133, 0.85)',
-        '#FFFFFF',
-        true
-      );
-      drawTargetPill(
-        thirdEyeOverlay.targetBuyZone,
-        'Target Signal BUY',
-        'rgba(5, 150, 105, 0.92)',
-        'rgba(0, 230, 118, 0.9)',
-        '#FFFFFF',
-        false
-      );
-
-      // Area Signal callout lines & orange tags
-      for (const area of thirdEyeOverlay.areaSignals) {
-        const ay = priceToY(area.price);
-        if (ay < CHART_PAD.top + 10 || ay > CHART_PAD.top + plotH - 10) continue;
-        ctx.save();
-        ctx.strokeStyle = 'rgba(249, 115, 22, 0.55)';
-        ctx.lineWidth = 0.9;
-        ctx.setLineDash([4, 3]);
-        ctx.beginPath();
-        ctx.moveTo(CHART_PAD.left + plotW * 0.45, ay);
-        ctx.lineTo(CHART_PAD.left + plotW, ay);
-        ctx.stroke();
-        ctx.restore();
-
-        ctx.save();
-        ctx.font = '700 9px Inter, ui-monospace, monospace';
-        const tw = ctx.measureText(area.label).width + 12;
-        const bh = 16;
-        const bx = CHART_PAD.left + plotW - tw - 8;
-        const by = Math.max(CHART_PAD.top + 4, Math.min(CHART_PAD.top + plotH - bh - 4, ay - bh / 2));
-        ctx.fillStyle = 'rgba(234, 88, 12, 0.92)';
-        ctx.beginPath();
-        ctx.roundRect(bx, by, tw, bh, 3);
-        ctx.fill();
-        ctx.fillStyle = '#FFFFFF';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(area.label, bx + 6, by + bh / 2 + 0.5);
-        ctx.restore();
-      }
+      drawTargetPill(xmOverlay.sellZone, 'Target Signal SELL', 'rgba(220, 38, 38, 0.94)', true);
+      drawTargetPill(xmOverlay.buyZone, 'Target Signal BUY', 'rgba(5, 150, 105, 0.94)', false);
     }
 
     // 6. Candlesticks (Crisp TradingView proportions — clear bodies even on tight M5/M15 ticks)
@@ -1524,7 +1544,7 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
     }
 
     // 7. SBO & RBO Minimalist Breakout Markers
-    if (showStructure) {
+    if (showStructure && !xmOverlay) {
       for (const bm of breakouts) {
         const localIdx = bm.candleIndex - viewSlice.startIdx;
         if (localIdx < 0 || localIdx >= n) continue;
@@ -1563,6 +1583,34 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
           ctx.textBaseline = 'bottom';
           ctx.fillText('SBO', cx, tipY - 8);
         }
+      }
+    }
+
+    // 7b. XAU Master Buy / Sell signal labels (confirmed closed candles only)
+    if (xmOverlay) {
+      for (const sig of xmOverlay.signals) {
+        const local = sig.index - viewSlice.startIdx;
+        if (local < 0 || local >= n) continue;
+        const bar = viewSlice.slice[local];
+        const isBuy = sig.direction === 'BUY';
+        const text = isBuy ? 'Buy' : 'Sell';
+        ctx.save();
+        ctx.font = '700 9px Inter, ui-monospace, monospace';
+        const tw = ctx.measureText(text).width + 10;
+        const bh = 14;
+        const cx = idxToX(local);
+        const rawY = isBuy ? priceToY(bar.low) + 8 : priceToY(bar.high) - 8 - bh;
+        const by = Math.max(CHART_PAD.top + 2, Math.min(CHART_PAD.top + plotH - bh - 2, rawY));
+        const bx = Math.max(CHART_PAD.left + 2, Math.min(CHART_PAD.left + plotW - tw - 2, cx - tw / 2));
+        ctx.fillStyle = isBuy ? 'rgba(5, 150, 105, 0.96)' : 'rgba(220, 38, 38, 0.96)';
+        ctx.beginPath();
+        ctx.roundRect(bx, by, tw, bh, 3);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, bx + tw / 2, by + bh / 2 + 0.5);
+        ctx.restore();
       }
     }
 
@@ -1655,13 +1703,15 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
       ctx.fillText(priceVal.toFixed(2), CHART_PAD.left + plotW + 38, y);
     };
 
-    if (nearestSellZone) {
-      drawRightTag(nearestSellZone.priceHigh, '#DC2626', '#FFFFFF');
-      drawRightTag(nearestSellZone.priceLow, '#991B1B', '#FFFFFF');
+    const tagSellZone = xmOverlay ? xmOverlay.sellZone : nearestSellZone;
+    const tagBuyZone = xmOverlay ? xmOverlay.buyZone : nearestBuyZone;
+    if (tagSellZone) {
+      drawRightTag(tagSellZone.priceHigh, '#DC2626', '#FFFFFF');
+      drawRightTag(tagSellZone.priceLow, '#991B1B', '#FFFFFF');
     }
-    if (nearestBuyZone) {
-      drawRightTag(nearestBuyZone.priceHigh, '#2563EB', '#FFFFFF');
-      drawRightTag(nearestBuyZone.priceLow, '#1E40AF', '#FFFFFF');
+    if (tagBuyZone) {
+      drawRightTag(tagBuyZone.priceHigh, '#2563EB', '#FFFFFF');
+      drawRightTag(tagBuyZone.priceLow, '#1E40AF', '#FFFFFF');
     }
     drawRightTag(currentPrice, '#00E676', '#05070A');
 
@@ -1699,7 +1749,8 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
     currentPrice,
     showEma,
     showStructure,
-    thirdEyeOverlay,
+    xmOverlay,
+    drawZones,
     hoverInfo,
     timeframe,
   ]);
@@ -1920,17 +1971,19 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
             >
               BOS · CHoCH
             </button>
-            <button
-              type="button"
-              onClick={() => setShowThirdEye((prev) => !prev)}
-              className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
-                showThirdEye
-                  ? 'bg-orange-500/15 border-orange-400/50 text-orange-300'
-                  : 'bg-[#121821] border-[#1E293B] text-slate-400 hover:text-white'
-              }`}
-            >
-              ThirdEye
-            </button>
+            {useXauMaster && (
+              <button
+                type="button"
+                onClick={() => setShowXauMaster((prev) => !prev)}
+                className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                  showXauMaster
+                    ? 'bg-orange-500/15 border-orange-400/50 text-orange-300'
+                    : 'bg-[#121821] border-[#1E293B] text-slate-400 hover:text-white'
+                }`}
+              >
+                XAU Master
+              </button>
+            )}
             <div className="h-4 w-px bg-[#1E293B] mx-0.5 hidden sm:block" />
 
             <button
@@ -2023,19 +2076,22 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
             className="w-full h-full block touch-none"
           />
 
-          {thirdEyeOverlay && (
-            <div className="pointer-events-none absolute bottom-7 left-1/2 -translate-x-1/2 bg-[#080B0F]/90 border border-[#243142] rounded-full px-3 py-1 text-[10.5px] font-mono text-slate-300 flex items-center gap-2 shadow-lg">
-              <span className="text-slate-400">Trend Strength:</span>
+          {xmOverlay && (
+            <div className="pointer-events-none absolute bottom-7 left-1/2 -translate-x-1/2 max-w-[calc(100%-1.5rem)] bg-[#080B0F]/90 border border-[#243142] rounded-full px-3 py-1 text-[10.5px] font-mono text-slate-300 flex items-center gap-2 shadow-lg whitespace-nowrap overflow-hidden">
+              <span className="text-slate-400">Trend Strength :</span>
+              <span className="font-bold text-white">{xmOverlay.trendStrength}</span>
+              <span className="text-slate-600">|</span>
+              <span className="text-slate-400">HTF (H1) :</span>
               <span
                 className={`font-bold ${
-                  thirdEyeOverlay.trendDirection === 'BULL'
+                  xmOverlay.htfBias === 'BULLISH'
                     ? 'text-[#00E676]'
-                    : thirdEyeOverlay.trendDirection === 'BEAR'
+                    : xmOverlay.htfBias === 'BEARISH'
                       ? 'text-rose-400'
                       : 'text-amber-300'
                 }`}
               >
-                {thirdEyeOverlay.trendStrengthLabel} ({thirdEyeOverlay.trendDirection})
+                {xmOverlay.htfBias}
               </span>
             </div>
           )}
@@ -2188,10 +2244,10 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
   const [quote, setSnapshot] = useState<FeedSnapshot>(() => book?.feed.snapshot ?? demoFeedRef.current!.getSnapshot());
   const snapshot = book && quote.candlesByTf !== book.feed.snapshot.candlesByTf ? book.feed.snapshot : quote;
   const [demoConfig, setConfig] = useState<EngineConfig>(() => ({
-    ...DEFAULT_CONFIG,
+    ...XAU_MASTER_CONFIG,
     brokerOffsetUsd: Number(safeStorageGet('xau_cd_broker_offset', '0')) || 0,
   }));
-  const config = live ? (asset === 'NAS100' ? NAS100_CONFIG : DEFAULT_CONFIG) : demoConfig;
+  const config = live ? (asset === 'NAS100' ? NAS100_CONFIG : XAU_MASTER_CONFIG) : demoConfig;
   const [timeframe, setTimeframe] = useState<ChartTimeframe>('M15');
   const [selectedMtfDetail, setSelectedMtfDetail] = useState<TrendTimeframe | null>(null);
   const [chartViewMode, setChartViewMode] = useState<ChartViewMode>('confluence');
@@ -2773,30 +2829,35 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
   // Run Signal Engine
   const mtfTrends = useMemo(() => computeMTFTrends(snapshot.candlesByTf), [snapshot.candlesByTf]);
   const h1Zones = useMemo(
-    () => detectH1Zones(snapshot.candlesByTf.H1, snapshot.lastPrice, config, snapshot.candlesByTf.M15),
-    [snapshot.candlesByTf.H1, snapshot.candlesByTf.M15, snapshot.lastPrice, config]
+    () => resolveZones(snapshot.candlesByTf, snapshot.lastPrice, config),
+    [snapshot.candlesByTf, snapshot.lastPrice, config]
   );
 
   const activeTfCandles = snapshot.candlesByTf[timeframe];
   const chartStructures = useMemo(() => detectMarketStructure(activeTfCandles), [activeTfCandles]);
   const chartBreakouts = useMemo(() => detectBreakoutMarkers(activeTfCandles), [activeTfCandles]);
   const m15Structures = useMemo(
-    () => detectMarketStructure(snapshot.candlesByTf.M15),
-    [snapshot.candlesByTf.M15]
+    () => resolveStructures(snapshot.candlesByTf, config),
+    [snapshot.candlesByTf, config]
   );
 
-  const aiState = useMemo(
-    () => book?.feed.ai ??
-      evaluateM15Confluence(
-        snapshot.candlesByTf,
-        h1Zones,
-        m15Structures,
-        mtfTrends,
-        config,
-        snapshot.updatedAtMs
-      ),
-    [book, snapshot.candlesByTf, h1Zones, m15Structures, mtfTrends, config, snapshot.updatedAtMs]
-  );
+  const aiState = useMemo(() => {
+    if (book?.feed.ai) return book.feed.ai;
+    const baseAi = evaluateM15Confluence(
+      snapshot.candlesByTf,
+      h1Zones,
+      m15Structures,
+      mtfTrends,
+      config,
+      snapshot.updatedAtMs
+    );
+    if (!usesXauMaster(config)) return baseAi;
+    const closedM15 = snapshot.candlesByTf.M15.filter((c) => c.time + TF_DURATION_MS.M15 <= snapshot.updatedAtMs);
+    const closedH1 = snapshot.candlesByTf.H1.filter((c) => c.time + TF_DURATION_MS.H1 <= snapshot.updatedAtMs);
+    const lastClosedM15 = closedM15[closedM15.length - 1];
+    if (!lastClosedM15) return baseAi;
+    return applyXauMasterDecision(baseAi, evaluateXauMaster(closedM15, closedH1), lastClosedM15.time);
+  }, [book, snapshot.candlesByTf, h1Zones, m15Structures, mtfTrends, config, snapshot.updatedAtMs]);
 
   const tradeLevels = useMemo(
     () => active?.levels ?? computeTradeLevels(aiState, snapshot.lastPrice, config),
@@ -2841,9 +2902,9 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
     setSnapshot(nextSnap);
 
     const nextMtf = computeMTFTrends(nextSnap.candlesByTf);
-    const nextZones = detectH1Zones(nextSnap.candlesByTf.H1, nextSnap.lastPrice, config, nextSnap.candlesByTf.M15);
-    const nextM15Struct = detectMarketStructure(nextSnap.candlesByTf.M15);
-    const nextAi = evaluateM15Confluence(
+    const nextZones = resolveZones(nextSnap.candlesByTf, nextSnap.lastPrice, config);
+    const nextM15Struct = resolveStructures(nextSnap.candlesByTf, config);
+    const baseNextAi = evaluateM15Confluence(
       nextSnap.candlesByTf,
       nextZones,
       nextM15Struct,
@@ -2851,6 +2912,15 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
       config,
       nextSnap.updatedAtMs
     );
+    const lastNextM15 = nextSnap.candlesByTf.M15[nextSnap.candlesByTf.M15.length - 1];
+    const nextAi =
+      usesXauMaster(config) && lastNextM15
+        ? applyXauMasterDecision(
+            baseNextAi,
+            evaluateXauMaster(nextSnap.candlesByTf.M15, nextSnap.candlesByTf.H1),
+            lastNextM15.time
+          )
+        : baseNextAi;
 
     if (nextAi.status !== 'WAIT') {
       const kz = getKillzoneStatus(nextSnap.updatedAtMs).activeWindow;
@@ -2886,7 +2956,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
 
   const handleResetDefaults = useCallback(() => {
     if (feedMode !== 'demo') return;
-    setConfig(DEFAULT_CONFIG);
+    setConfig(XAU_MASTER_CONFIG);
     safeStorageSet('xau_cd_broker_offset', '0');
     if (demoFeedRef.current) {
       setSnapshot(demoFeedRef.current.reset());
@@ -4275,6 +4345,8 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               onToggleEma={() => setShowEma((v) => !v)}
               lang={lang}
               tvSymbol={asset === 'NAS100' ? 'PEPPERSTONE:NAS100' : 'PEPPERSTONE:XAUUSD'}
+              htfCandles={snapshot.candlesByTf.H1}
+              useXauMaster={usesXauMaster(config)}
             />
 
             {/* Confirmed H1 Zones List (Clean Rows matching reference) */}

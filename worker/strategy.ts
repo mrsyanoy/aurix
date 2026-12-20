@@ -3,8 +3,6 @@ import {
   TF_DURATION_MS,
   computeMTFTrends,
   computeTradeLevels,
-  detectH1Zones,
-  detectMarketStructure,
   evaluateM15Confluence,
   getKillzoneStatus,
   roundPrice,
@@ -16,6 +14,13 @@ import {
   type TradeLevels,
   type TrendTimeframe,
 } from '../src/engine.ts';
+import {
+  applyXauMasterDecision,
+  evaluateXauMaster,
+  resolveStructures,
+  resolveZones,
+  usesXauMaster,
+} from '../src/xauMaster.ts';
 
 export type LiveSignal = Omit<SignalRecord, 'outcome' | 'pips' | 'closedAtMs'> & {
   levels: TradeLevels;
@@ -49,11 +54,14 @@ export function evaluateClosed(
     throw new Error('Missing M15 candle for the requested close');
   }
 
-  const zones = detectH1Zones(closed.H1, last.close, config, closed.M15);
-  const structures = detectMarketStructure(closed.M15);
-  const ai = evaluateM15Confluence(
+  const zones = resolveZones(closed, last.close, config);
+  const structures = resolveStructures(closed, config);
+  let ai = evaluateM15Confluence(
     closed, zones, structures, computeMTFTrends(closed), config, closeMs,
   );
+  if (usesXauMaster(config)) {
+    ai = applyXauMasterDecision(ai, evaluateXauMaster(closed.M15, closed.H1), last.time);
+  }
   ai.m15CloseTime = closeMs;
   if (ai.status === 'WAIT') return { ai, active: null };
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateAgentCouncil } from '../src/council.ts';
-import { MYT_OFFSET_MS, TF_DURATION_MS } from '../src/engine.ts';
+import { DEFAULT_CONFIG, MYT_OFFSET_MS, TF_DURATION_MS } from '../src/engine.ts';
 
 function mytMs(year, month, day, hour, minute = 0) {
   return Date.UTC(year, month - 1, day, hour, minute, 0) - MYT_OFFSET_MS;
@@ -232,7 +232,7 @@ test('advance() blocks signal publication when council vetoCheck returns vetoed=
   const change = await advance(null, fixtureCloseMs, mockMarket, () => ({
     vetoed: true,
     reason: 'VETO — Isnin awal terlalu volatile.',
-  }));
+  }), DEFAULT_CONFIG);
   assert.ok(change);
   assert.equal(change.opened, undefined);
   assert.equal(change.feed.active, null);

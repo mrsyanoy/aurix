@@ -2,8 +2,6 @@ import {
   MYT_OFFSET_MS,
   TF_DURATION_MS,
   computeMTFTrends,
-  detectH1Zones,
-  detectMarketStructure,
   evaluateM15Confluence,
   roundPrice,
   type AIEngineResult,
@@ -15,6 +13,7 @@ import {
 import { NAS100_CONFIG, type SignalFeed } from '../src/feedTypes.ts';
 import type { VetoCheck } from './book.ts';
 import { evaluateClosed, settle, type LiveSignal } from './strategy.ts';
+import { resolveStructures, resolveZones } from '../src/xauMaster.ts';
 
 const MINUTE_MS = 60_000;
 const M15_MS = TF_DURATION_MS.M15;
@@ -254,8 +253,8 @@ export async function tickNasdaq(kv: KVNamespace, now: number, vetoCheck?: VetoC
       }
     } else {
       // Market closed (weekend / daily break): compute zones & MTF trends for display, stay WAIT
-      const zones = detectH1Zones(snapshot.candlesByTf.H1, snapshot.lastPrice, NAS100_CONFIG, snapshot.candlesByTf.M15);
-      const structures = detectMarketStructure(snapshot.candlesByTf.M15);
+      const zones = resolveZones(snapshot.candlesByTf, snapshot.lastPrice, NAS100_CONFIG);
+      const structures = resolveStructures(snapshot.candlesByTf, NAS100_CONFIG);
       const computed = evaluateM15Confluence(
         snapshot.candlesByTf,
         zones,

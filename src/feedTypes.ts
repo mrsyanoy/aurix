@@ -14,6 +14,7 @@ export const NAS100_CONFIG: EngineConfig = {
   tp3Pips: 120,
   confluenceThreshold: 60,
   brokerOffsetUsd: 0,
+  zoneEngine: 'xauMaster',
 };
 
 export type SignalFeed = {
