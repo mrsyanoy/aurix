@@ -27,6 +27,10 @@ export type SignalFeed = {
   snapshot: FeedSnapshot;
   historyVersion: number;
   ambiguous: number;
+  /** Consecutive Stop Loss count for the 2-SL Circuit Breaker. */
+  consecutiveLosses?: number;
+  /** UTC ms until which new entries are paused after 2 consecutive Stop Losses. */
+  cooldownUntilMs?: number;
 };
 export type EngineControlState = {
   paused: boolean;

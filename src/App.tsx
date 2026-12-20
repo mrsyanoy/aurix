@@ -3908,6 +3908,11 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                   <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-black uppercase tracking-wider bg-[#00E676]/15 text-[#00E676] border border-[#00E676]/40">
                     {t.scalpingBadge}
                   </span>
+                  {book?.feed.cooldownUntilMs && book.feed.cooldownUntilMs > Date.now() && (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-400/45">
+                      🛡️ CIRCUIT BREAKER · HINGGA {formatMytShort(book.feed.cooldownUntilMs).split(' · ')[1]} MYT
+                    </span>
+                  )}
                 </div>
 
                 <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#070B10] border border-[#1D2836] text-[11px] font-mono">

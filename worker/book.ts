@@ -4,7 +4,9 @@ import {
   XAU_MASTER_CONFIG,
   computeMTFTrends,
   evaluateM15Confluence,
+  getNextKillzoneStartMs,
   getXauMarketStatus,
+  toMytDate,
   type AIEngineResult,
   type EngineConfig,
   type FeedSnapshot,
@@ -29,6 +31,11 @@ const waiting = (ai: AIEngineResult, reason?: string): AIEngineResult => ({
   ...ai, status: 'WAIT', biasSummary: reason || 'Menunggu pengesahan baharu selepas penutupan M15.'
 });
 
+function formatMytClock(utcMs: number): string {
+  const d = toMytDate(utcMs);
+  return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+}
+
 // Cron is the only writer. A missed run may settle an already issued signal,
 // but cannot manufacture trades or wins for an earlier, unpublished setup.
 export async function advance(prev: SignalFeed | null, now: number,
@@ -49,6 +56,12 @@ export async function advance(prev: SignalFeed | null, now: number,
   let checked = prev?.checkedMs ?? end;
   let historyVersion = prev?.historyVersion ?? 0;
   let ambiguous = prev?.ambiguous ?? 0;
+  let consecutiveLosses = prev?.consecutiveLosses ?? 0;
+  let cooldownUntilMs = prev?.cooldownUntilMs ?? 0;
+  if (cooldownUntilMs > 0 && now >= cooldownUntilMs) {
+    consecutiveLosses = 0;
+    cooldownUntilMs = 0;
+  }
   let closure: Closure | undefined;
   let opened: LiveSignal | undefined;
   if (halted) {
@@ -67,12 +80,21 @@ export async function advance(prev: SignalFeed | null, now: number,
       } else {
         closure = {state: 'closed', record: result};
         historyVersion++;
+        if (result.outcome === 'Stop Loss') {
+          consecutiveLosses += 1;
+          if (consecutiveLosses >= 2) {
+            cooldownUntilMs = getNextKillzoneStartMs(now);
+          }
+        } else if (result.outcome !== 'Breakeven') {
+          consecutiveLosses = 0;
+          cooldownUntilMs = 0;
+        }
       }
       active = null;
       ai = waiting(ai!);
     } else if (checked < end) {
       // Mark a delayed book stale until all missing minutes have been processed.
-      return {feed: {...prev!, active, checkedMs: checked}};
+      return {feed: {...prev!, active, checkedMs: checked, consecutiveLosses, cooldownUntilMs}};
     }
   }
 
@@ -90,7 +112,11 @@ export async function advance(prev: SignalFeed | null, now: number,
     };
   }
 
-  if (halted) {
+  const inCircuitBreaker = cooldownUntilMs > now;
+  if (halted || inCircuitBreaker) {
+    const blockMsg = halted
+      ? haltReason
+      : `🛡️ Circuit Breaker Aktif (${consecutiveLosses} SL berturut-turut) — entry dijeda automatik sehingga Killzone seterusnya (${formatMytClock(cooldownUntilMs)} MYT).`;
     if (!active && (newBoundary || !ai)) {
       const zones = resolveZones(snapshot.candlesByTf, snapshot.lastPrice, config);
       const structures = resolveStructures(snapshot.candlesByTf, config);
@@ -98,7 +124,9 @@ export async function advance(prev: SignalFeed | null, now: number,
         snapshot.candlesByTf, zones, structures, computeMTFTrends(snapshot.candlesByTf), config, boundary,
       );
       computed.m15CloseTime = boundary;
-      ai = waiting(computed, haltReason);
+      ai = waiting(computed, blockMsg);
+    } else if (!active && ai && inCircuitBreaker) {
+      ai = waiting(ai, blockMsg);
     }
   } else if (!active && newBoundary) {
     const decision = evaluateClosed(snapshot, boundary, config);
@@ -123,7 +151,7 @@ export async function advance(prev: SignalFeed | null, now: number,
   }
   if (!ai) throw new Error('No closed M15 decision');
   return {feed: {updatedAtMs: end, evaluatedMs: boundary, checkedMs: checked,
-    active, ai, snapshot, historyVersion, ambiguous}, closure, opened};
+    active, ai, snapshot, historyVersion, ambiguous, consecutiveLosses, cooldownUntilMs}, closure, opened};
 }
 
 // D1 batches are atomic. Guard all writes by the same previous revision so

@@ -1,0 +1,19 @@
+name = "flat-art-7e0c"
+main = "worker/index.js"
+compatibility_date = "2026-12-11"
+workers_dev = true
+
+[observability]
+enabled = true
+
+[triggers]
+crons = ["* * * * *"]
+
+[[kv_namespaces]]
+binding = "ACCESS_KEYS"
+id = "a2ef17bfeae84b9bba5d98b654d12be0"
+
+[[d1_databases]]
+binding = "SIGNALS"
+database_name = "aurix-signals"
+database_id = "4517b67a-25ee-4ac1-8308-6477b62a749b"

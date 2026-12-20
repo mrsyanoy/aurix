@@ -1025,6 +1025,26 @@ export function getKillzoneStatus(nowUtcMs: number): {
 }
 
 /**
+ * Returns the UTC timestamp (ms) of the next MYT Killzone start (08:00, 15:00, or 21:00 MYT)
+ * strictly after nowUtcMs. Used by the 2-SL Circuit Breaker to pause entries until the next session.
+ */
+export function getNextKillzoneStartMs(nowUtcMs: number): number {
+  const startHours = KILLZONE_DEFINITIONS.map((d) => d.startHour).sort((a, b) => a - b);
+  const myt = toMytDate(nowUtcMs);
+  const y = myt.getUTCFullYear();
+  const m = myt.getUTCMonth();
+  const day = myt.getUTCDate();
+  const curHour = myt.getUTCHours();
+
+  for (const h of startHours) {
+    if (h > curHour) {
+      return Date.UTC(y, m, day, h, 0, 0) - MYT_OFFSET_MS;
+    }
+  }
+  return Date.UTC(y, m, day + 1, startHours[0], 0, 0) - MYT_OFFSET_MS;
+}
+
+/**
  * Evaluates XAU/USD Monday-open gap risk, ATR volatility expansion, and two-sided
  * whipsaw wicks on closed M15 candles to protect against volatile SL sweeps.
  */

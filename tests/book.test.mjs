@@ -181,6 +181,44 @@ test('weekend auto-close and admin engine switch halt new signals and weekend se
   assert.equal(typeof health.xauMarketOpen, 'boolean');
 });
 
+test('circuit breaker pauses entries after 2 consecutive Stop Losses until next Killzone', async () => {
+  const db = makeDB();
+  const m15 = 15 * minute;
+  // SL-triggering 1m bar (raw low 2310 + 12.75 = 2322.75 <= SL 2323.5, high 2317 < BE trigger)
+  const slMarket = {
+    marketSnapshot: async t => snapshot(1, 12.75, t),
+    bars: async (_tf, period, until, n) => Array.from({ length: n }, (_, i) => ({ time: until - (n - i) * period, high: 2317, low: 2310 })),
+  };
+  // Loss #1 at 15:15 MYT -> settles at 15:16 MYT
+  await tick(db, closeMs, slMarket, undefined, DEFAULT_CONFIG);
+  await tick(db, closeMs + minute, slMarket, undefined, DEFAULT_CONFIG);
+  let state = await readFeed(db);
+  assert.equal(state.feed.consecutiveLosses, 1);
+  assert.equal(state.feed.cooldownUntilMs, 0);
+
+  // Loss #2 at 15:30 MYT -> settles at 15:31 MYT -> activates Circuit Breaker until 21:00 MYT
+  await tick(db, closeMs + m15, slMarket, undefined, DEFAULT_CONFIG);
+  await tick(db, closeMs + m15 + minute, slMarket, undefined, DEFAULT_CONFIG);
+  state = await readFeed(db);
+  assert.equal(state.feed.consecutiveLosses, 2);
+  assert.ok(state.feed.cooldownUntilMs > closeMs + m15 + minute);
+
+  // Next M15 boundary at 15:45 MYT is blocked by Circuit Breaker
+  await tick(db, closeMs + 2 * m15, slMarket, undefined, DEFAULT_CONFIG);
+  state = await readFeed(db);
+  assert.equal(state.feed.active, null);
+  assert.equal(state.feed.ai.status, 'WAIT');
+  assert.match(state.feed.ai.biasSummary, /Circuit Breaker/);
+
+  // Once next Killzone arrives (21:00 MYT), Circuit Breaker resets and allows a new signal
+  const nextKz = state.feed.cooldownUntilMs;
+  await tick(db, nextKz, market, undefined, DEFAULT_CONFIG);
+  state = await readFeed(db);
+  assert.equal(state.feed.consecutiveLosses, 0);
+  assert.equal(state.feed.cooldownUntilMs, 0);
+  assert.ok(state.feed.active);
+});
+
 test('tick defaults to XAU_MASTER_CONFIG and keeps legacy non-CHoCH fixtures in WAIT', async () => {
   const db = makeDB();
   await tick(db, closeMs, market);

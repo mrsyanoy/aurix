@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { filterSignalsByPeriod, computePerformanceStats, evaluateVolatilityShield, getXauMarketStatus, isXauMarketOpen, DEFAULT_CONFIG, TF_DURATION_MS } from '../src/engine.ts';
+import { filterSignalsByPeriod, computePerformanceStats, evaluateVolatilityShield, getNextKillzoneStartMs, getXauMarketStatus, isXauMarketOpen, DEFAULT_CONFIG, TF_DURATION_MS } from '../src/engine.ts';
 import { evaluateClosed, settle } from '../worker/strategy.ts';
 
 import { snapshot, closeMs, minute } from './fixture.mjs';
@@ -146,6 +146,16 @@ test('XAU market hours automatically close on weekends in New York time (winter 
   assert.equal(isXauMarketOpen(Date.UTC(2026, 6, 19, 21, 59)), false);
   assert.equal(isXauMarketOpen(Date.UTC(2026, 6, 19, 22, 0)), true);
   assert.match(getXauMarketStatus(Date.UTC(2026, 11, 20, 12, 0)).reasonBm, /hujung minggu/i);
+});
+
+test('getNextKillzoneStartMs jumps cleanly to the next MYT Killzone window', () => {
+  const MYT = 8 * 3600_000;
+  // 15:30 MYT (London) -> 21:00 MYT (NY)
+  assert.equal(getNextKillzoneStartMs(Date.UTC(2026, 11, 10, 15, 30) - MYT), Date.UTC(2026, 11, 10, 21, 0) - MYT);
+  // 22:00 MYT (NY) -> next day 08:00 MYT (Asia)
+  assert.equal(getNextKillzoneStartMs(Date.UTC(2026, 11, 10, 22, 0) - MYT), Date.UTC(2026, 11, 11, 8, 0) - MYT);
+  // 09:00 MYT (Asia) -> 15:00 MYT (London)
+  assert.equal(getNextKillzoneStartMs(Date.UTC(2026, 11, 10, 9, 0) - MYT), Date.UTC(2026, 11, 10, 15, 0) - MYT);
 });
 
 test('performance follows the close date in MYT, even when opened the previous day', () => {

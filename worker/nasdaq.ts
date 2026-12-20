@@ -3,7 +3,9 @@ import {
   TF_DURATION_MS,
   computeMTFTrends,
   evaluateM15Confluence,
+  getNextKillzoneStartMs,
   roundPrice,
+  toMytDate,
   type AIEngineResult,
   type Candle,
   type FeedSnapshot,
@@ -204,6 +206,12 @@ export async function tickNasdaq(
   let checked = prev?.checkedMs ?? end;
   let historyVersion = prev?.historyVersion ?? 0;
   let ambiguous = prev?.ambiguous ?? 0;
+  let consecutiveLosses = prev?.consecutiveLosses ?? 0;
+  let cooldownUntilMs = prev?.cooldownUntilMs ?? 0;
+  if (cooldownUntilMs > 0 && now >= cooldownUntilMs) {
+    consecutiveLosses = 0;
+    cooldownUntilMs = 0;
+  }
   let closedRecord: SignalRecord | null = null;
 
   // Settle any active NAS100 signal using closed 1m Yahoo bars
@@ -222,6 +230,13 @@ export async function tickNasdaq(
           } else {
             closedRecord = result;
             historyVersion++;
+            if (result.outcome === 'Stop Loss') {
+              consecutiveLosses += 1;
+              if (consecutiveLosses >= 2) cooldownUntilMs = getNextKillzoneStartMs(now);
+            } else if (result.outcome !== 'Breakeven') {
+              consecutiveLosses = 0;
+              cooldownUntilMs = 0;
+            }
           }
           active = null;
           if (ai) ai = waitingNas(ai, false);
@@ -247,8 +262,17 @@ export async function tickNasdaq(
     snapshot = { ...snapshot, providerName: 'Yahoo Finance NQ=F · Engine Paused (Admin)' };
   }
 
-  if (!active && (newBoundary || !ai)) {
-    if (!pausedByAdmin && marketOpen && lastM15CloseMs === boundary) {
+  const inCircuitBreaker = cooldownUntilMs > now;
+  const cbReason = inCircuitBreaker
+    ? (() => {
+        const d = toMytDate(cooldownUntilMs);
+        const hhmm = `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+        return `🛡️ Circuit Breaker NAS100 (${consecutiveLosses} SL berturut-turut) — jeda sehingga ${hhmm} MYT.`;
+      })()
+    : undefined;
+
+  if (!active && (newBoundary || !ai || inCircuitBreaker)) {
+    if (!pausedByAdmin && !inCircuitBreaker && marketOpen && lastM15CloseMs === boundary) {
       const decision = evaluateClosed(snapshot, boundary, NAS100_CONFIG);
       ai = decision.ai;
       const publishedAtMs = Date.now();
@@ -280,7 +304,7 @@ export async function tickNasdaq(
         lastM15CloseMs,
       );
       computed.m15CloseTime = lastM15CloseMs;
-      ai = waitingNas(computed, !marketOpen, pauseReason);
+      ai = waitingNas(computed, !marketOpen, pauseReason ?? cbReason);
     }
   }
 
@@ -295,6 +319,8 @@ export async function tickNasdaq(
     snapshot,
     historyVersion,
     ambiguous,
+    consecutiveLosses,
+    cooldownUntilMs,
   };
 
   if (closedRecord) {
