@@ -1,6 +1,7 @@
 import { PushApiContext, SessionControls } from './AccessGate';
 import { AgentCouncilPanel } from './AgentCouncilPanel';
 import { NewsPlaybookPanel, getNextUpcomingNewsBadge } from './NewsPlaybookPanel';
+import { KatanaStyleChart } from './KatanaStyleChart';
 import { evaluateAgentCouncil } from './council';
 import { applyXauMasterDecision, evaluateXauMaster, resolveStructures, resolveZones, usesXauMaster } from './xauMaster';
 import { NAS100_CONFIG, type AssetId } from './feedTypes';
@@ -4341,7 +4342,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           {/* LEFT / MAIN COLUMN: Interactive Chart + Active H1 Zones */}
           <div className="lg:col-span-8 space-y-4">
-            <InteractiveCandlestickChart
+            <KatanaStyleChart
               candles={activeTfCandles}
               timeframe={timeframe}
               onTimeframeChange={setTimeframe}
@@ -4362,8 +4363,22 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               onToggleEma={() => setShowEma((v) => !v)}
               lang={lang}
               tvSymbol={asset === 'NAS100' ? 'PEPPERSTONE:NAS100' : 'PEPPERSTONE:XAUUSD'}
+              assetLabel={asset}
               htfCandles={snapshot.candlesByTf.H1}
               useXauMaster={usesXauMaster(config)}
+              signalStatus={aiState.status}
+              activeTrade={
+                active
+                  ? {
+                      direction: active.direction,
+                      entryPrice: active.levels.entryPrice,
+                      slPrice: active.levels.slPrice,
+                      tp1Price: active.levels.tp1Price,
+                      tp2Price: active.levels.tp2Price,
+                      breakevenArmed: active.breakevenArmed,
+                    }
+                  : null
+              }
             />
 
             {/* Confirmed H1 Zones List (Clean Rows matching reference) */}
