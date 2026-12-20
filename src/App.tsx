@@ -4,6 +4,7 @@ import { NewsPlaybookPanel, getNextUpcomingNewsBadge } from './NewsPlaybookPanel
 import { KatanaStyleChart } from './KatanaStyleChart';
 import { evaluateAgentCouncil } from './council';
 import { applyXauMasterDecision, evaluateXauMaster, resolveStructures, resolveZones, usesXauMaster } from './xauMaster';
+import { evaluateM5AreaSignal } from './m5AreaSignal';
 import { NAS100_CONFIG, type AssetId } from './feedTypes';
 import { useLiveBook } from './liveFeed';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
@@ -2865,6 +2866,14 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
     [active, aiState, snapshot.lastPrice, config]
   );
 
+  const m5Sniper = useMemo(() => {
+    if (asset !== 'XAUUSD') return null;
+    if (book?.m5Sniper) return book.m5Sniper;
+    const closedM5 = snapshot.candlesByTf.M5.filter((c) => c.time + TF_DURATION_MS.M5 <= snapshot.updatedAtMs);
+    const closedH1 = snapshot.candlesByTf.H1.filter((c) => c.time + TF_DURATION_MS.H1 <= snapshot.updatedAtMs);
+    return evaluateM5AreaSignal(closedM5, closedH1);
+  }, [asset, book?.m5Sniper, snapshot.candlesByTf.M5, snapshot.candlesByTf.H1, snapshot.updatedAtMs]);
+
   const killzoneInfo = useMemo(() => getKillzoneStatus(snapshot.updatedAtMs), [snapshot.updatedAtMs]);
 
   const entryMarkers = useMemo<ChartEntryMarker[]>(() => {
@@ -4342,6 +4351,58 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
 
         {/* AURIX 5-AGENT COUNCIL */}
         <AgentCouncilPanel council={councilResult} lang={lang} />
+
+        {/* M5 AREA SIGNAL SNIPER (Third Eye OB Retest · HTF-Aligned Alert) */}
+        {asset === 'XAUUSD' && m5Sniper && (
+          <section className="bg-[#0B0F14] border border-[#1B2430] rounded-xl p-3 sm:p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+              <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-orange-500/15 text-orange-300 border border-orange-400/40">
+                M5 AREA SNIPER
+              </span>
+              <span className="text-xs font-mono text-slate-300">
+                Struktur:{' '}
+                <strong className={m5Sniper.structure === 'BULL' ? 'text-[#00E676]' : m5Sniper.structure === 'BEAR' ? 'text-rose-400' : 'text-slate-300'}>
+                  {m5Sniper.structure === 'BULL' ? 'Naik' : m5Sniper.structure === 'BEAR' ? 'Turun' : 'Neutral'}
+                </strong>
+              </span>
+              <span className="text-xs font-mono text-slate-300">
+                ADX 14: <strong className="text-amber-300">{m5Sniper.adxLabel} ({m5Sniper.adx.toFixed(1)})</strong>
+              </span>
+              <span className="text-xs font-mono text-slate-300">
+                HTF H1:{' '}
+                <strong className={m5Sniper.htfBias === 'BULLISH' ? 'text-[#00E676]' : m5Sniper.htfBias === 'BEARISH' ? 'text-rose-400' : 'text-amber-300'}>
+                  {m5Sniper.htfBias}
+                </strong>
+              </span>
+              {m5Sniper.demandZone && (
+                <span className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/35 text-[11px] font-mono text-emerald-300">
+                  Area BUY: {m5Sniper.demandZone.midpoint.toFixed(2)}
+                </span>
+              )}
+              {m5Sniper.supplyZone && (
+                <span className="px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/35 text-[11px] font-mono text-rose-300">
+                  Area SELL: {m5Sniper.supplyZone.midpoint.toFixed(2)}
+                </span>
+              )}
+            </div>
+
+            {m5Sniper.latestQualifiedSignal ? (
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] bg-[#070B10] border border-[#223042] rounded-lg px-2.5 py-1.5">
+                <span className={`font-black ${m5Sniper.latestQualifiedSignal.direction === 'BUY' ? 'text-[#00E676]' : 'text-rose-400'}`}>
+                  🎯 {m5Sniper.latestQualifiedSignal.direction} @ {m5Sniper.latestQualifiedSignal.entry.toFixed(2)}
+                </span>
+                <span className="text-rose-300">SL {m5Sniper.latestQualifiedSignal.sl.toFixed(2)} ({m5Sniper.latestQualifiedSignal.slPips}p)</span>
+                <span className="text-emerald-300">TP1 {m5Sniper.latestQualifiedSignal.tp1.toFixed(2)}</span>
+                <span className="text-[#00E676]">TP2 {m5Sniper.latestQualifiedSignal.tp2.toFixed(2)}</span>
+                <span className="text-slate-500">{formatMytShort(m5Sniper.latestQualifiedSignal.time)} MYT</span>
+              </div>
+            ) : (
+              <span className="text-[11px] font-mono text-slate-400">
+                Menunggu retest Area Signal M5 selari H1 (ADX ≥ 20 · Killzone)
+              </span>
+            )}
+          </section>
+        )}
 
         {/* PRIMARY DESKTOP CHART-FIRST GRID */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">

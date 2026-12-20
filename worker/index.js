@@ -9,10 +9,12 @@ import { readFeed, tick } from './book.ts';
 import { isNasdaqReady, readNasdaqFeed, tickNasdaq } from './nasdaq.ts';
 import { economicCalendar } from './news.ts';
 import { evaluateAgentCouncil } from '../src/council.ts';
-import { getXauMarketStatus, isXauMarketOpen } from '../src/engine.ts';
+import { TF_DURATION_MS, getKillzoneStatus, getXauMarketStatus, isXauMarketOpen } from '../src/engine.ts';
+import { evaluateM5AreaSignal } from '../src/m5AreaSignal.ts';
 import {
   PUSH_LAST_NAS_KEY,
   PUSH_LAST_XAU_KEY,
+  PUSH_LAST_XAU_M5_KEY,
   PUSH_SUB_PREFIX,
   endpointId,
   sendWebPush,
@@ -189,6 +191,25 @@ function buildSignalPushPayload(assetLabel, active) {
   };
 }
 
+function buildM5SniperPushPayload(sig) {
+  return {
+    title: `🎯 XAU M5 SNIPER ${sig.direction} [HTF ${sig.htfBias}]`,
+    body: `ENTRY: ${sig.entry.toFixed(2)}\nSL: ${sig.sl.toFixed(2)} (${sig.slPips}p)\nTP1 (1:1): ${sig.tp1.toFixed(2)}\nTP2 (1:2): ${sig.tp2.toFixed(2)}\nArea Signal Retest · ADX ${sig.adx.toFixed(1)}`,
+    url: './',
+    tag: 'aurix-xau-m5-sniper',
+  };
+}
+
+function computeXauM5Sniper(snapshot, now) {
+  const m5Raw = snapshot?.candlesByTf?.M5;
+  const h1Raw = snapshot?.candlesByTf?.H1;
+  if (!Array.isArray(m5Raw) || m5Raw.length < 10) return null;
+  const closedM5 = m5Raw.filter((c) => c.time + TF_DURATION_MS.M5 <= now);
+  const closedH1 = Array.isArray(h1Raw) ? h1Raw.filter((c) => c.time + TF_DURATION_MS.H1 <= now) : [];
+  if (closedM5.length < 10) return null;
+  return evaluateM5AreaSignal(closedM5, closedH1);
+}
+
 async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = [], engineControl = { paused: false }) {
   const pub = String(env.VAPID_PUBLIC_KEY || '').trim();
   const priv = String(env.VAPID_PRIVATE_KEY || '').trim();
@@ -205,6 +226,18 @@ async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = [], e
       if (lastId !== xauFeed.active.id) {
         await env.ACCESS_KEYS.put(PUSH_LAST_XAU_KEY, xauFeed.active.id);
         signalPayloads.push(buildSignalPushPayload('GOLD', xauFeed.active));
+      }
+    }
+  }
+  // M5 Area Signal (Third Eye OB Retest) Sniper Alert — Killzone + HTF-aligned + ADX >= 20
+  if (!engineControl?.paused && isXauMarketOpen(now) && getKillzoneStatus(now).activeWindow && xauFeed?.snapshot) {
+    const m5Res = computeXauM5Sniper(xauFeed.snapshot, now);
+    const sig = m5Res?.latestQualifiedSignal;
+    if (sig && m5Res.lastBarTime === sig.time && now - (sig.time + TF_DURATION_MS.M5) <= 10 * 60_000) {
+      const lastM5Id = await env.ACCESS_KEYS.get(PUSH_LAST_XAU_M5_KEY);
+      if (lastM5Id !== sig.id) {
+        await env.ACCESS_KEYS.put(PUSH_LAST_XAU_M5_KEY, sig.id);
+        signalPayloads.push(buildM5SniperPushPayload(sig));
       }
     }
   }
@@ -428,8 +461,21 @@ export default {
               asset,
             })
           : undefined;
+      const m5Sniper =
+        asset === 'XAUUSD' && result.feed?.snapshot
+          ? computeXauM5Sniper(result.feed.snapshot, now)
+          : undefined;
       return jsonResp(
-        { ok: true, asset, serverTime: now, ...result, news, engineControl, ...(council ? { council } : {}) },
+        {
+          ok: true,
+          asset,
+          serverTime: now,
+          ...result,
+          news,
+          engineControl,
+          ...(council ? { council } : {}),
+          ...(m5Sniper ? { m5Sniper } : {}),
+        },
         200,
         request,
         env
