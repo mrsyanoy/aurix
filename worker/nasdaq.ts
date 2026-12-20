@@ -10,7 +10,7 @@ import {
   type SignalRecord,
   type TrendTimeframe,
 } from '../src/engine.ts';
-import { NAS100_CONFIG, type SignalFeed } from '../src/feedTypes.ts';
+import { NAS100_CONFIG, type EngineControlState, type SignalFeed } from '../src/feedTypes.ts';
 import type { VetoCheck } from './book.ts';
 import { evaluateClosed, settle, type LiveSignal } from './strategy.ts';
 import { resolveStructures, resolveZones } from '../src/xauMaster.ts';
@@ -173,22 +173,33 @@ export async function nasdaqSnapshot(now: number): Promise<{ snapshot: FeedSnaps
   return { snapshot, marketOpen, lastM15CloseMs };
 }
 
-const waitingNas = (ai: AIEngineResult, closedMarket: boolean): AIEngineResult => ({
+const waitingNas = (ai: AIEngineResult, closedMarket: boolean, customReason?: string): AIEngineResult => ({
   ...ai,
   status: 'WAIT',
-  biasSummary: closedMarket
-    ? 'Pasaran Nasdaq 100 (NQ=F) sedang tutup · Menunggu pembukaan sesi.'
-    : 'Menunggu pengesahan baharu selepas penutupan M15.',
+  biasSummary: customReason
+    ? customReason
+    : closedMarket
+      ? 'Pasaran Nasdaq 100 (NQ=F) sedang tutup · Menunggu pembukaan sesi.'
+      : 'Menunggu pengesahan baharu selepas penutupan M15.',
 });
 
-export async function tickNasdaq(kv: KVNamespace, now: number, vetoCheck?: VetoCheck): Promise<SignalFeed | null> {
+export async function tickNasdaq(
+  kv: KVNamespace,
+  now: number,
+  vetoCheck?: VetoCheck,
+  engineControl?: Pick<EngineControlState, 'paused' | 'reason'>,
+): Promise<SignalFeed | null> {
   const end = now - (now % MINUTE_MS);
   const prevRaw = await kv.get(NAS_STATE_KEY);
   const prev: SignalFeed | null = prevRaw ? JSON.parse(prevRaw) : null;
   if (prev && end <= prev.updatedAtMs) return prev;
 
   const boundary = end - (end % M15_MS);
-  let active: LiveSignal | null = prev?.active ?? null;
+  const pausedByAdmin = Boolean(engineControl?.paused);
+  const pauseReason = pausedByAdmin
+    ? `Enjin NAS100 dijeda secara manual oleh Admin.${engineControl?.reason ? ` (${engineControl.reason})` : ''}`
+    : undefined;
+  let active: LiveSignal | null = prev?.active ? { ...prev.active } : null;
   let ai: AIEngineResult | undefined = prev?.ai;
   let checked = prev?.checkedMs ?? end;
   let historyVersion = prev?.historyVersion ?? 0;
@@ -196,7 +207,9 @@ export async function tickNasdaq(kv: KVNamespace, now: number, vetoCheck?: VetoC
   let closedRecord: SignalRecord | null = null;
 
   // Settle any active NAS100 signal using closed 1m Yahoo bars
-  if (active && checked < end) {
+  if (pausedByAdmin) {
+    checked = end;
+  } else if (active && checked < end) {
     try {
       const m1Res = await fetchYahoo('1m', '1d');
       const closedM1 = m1Res.candles.filter((c) => c.time >= checked && c.time + MINUTE_MS <= end);
@@ -230,9 +243,12 @@ export async function tickNasdaq(kv: KVNamespace, now: number, vetoCheck?: VetoC
     marketOpen = fresh.marketOpen;
     lastM15CloseMs = fresh.lastM15CloseMs;
   }
+  if (pausedByAdmin && snapshot) {
+    snapshot = { ...snapshot, providerName: 'Yahoo Finance NQ=F · Engine Paused (Admin)' };
+  }
 
   if (!active && (newBoundary || !ai)) {
-    if (marketOpen && lastM15CloseMs === boundary) {
+    if (!pausedByAdmin && marketOpen && lastM15CloseMs === boundary) {
       const decision = evaluateClosed(snapshot, boundary, NAS100_CONFIG);
       ai = decision.ai;
       const publishedAtMs = Date.now();
@@ -252,7 +268,7 @@ export async function tickNasdaq(kv: KVNamespace, now: number, vetoCheck?: VetoC
         ai = waitingNas(ai, false);
       }
     } else {
-      // Market closed (weekend / daily break): compute zones & MTF trends for display, stay WAIT
+      // Market closed (weekend / daily break) or Admin paused: compute zones & MTF trends for display, stay WAIT
       const zones = resolveZones(snapshot.candlesByTf, snapshot.lastPrice, NAS100_CONFIG);
       const structures = resolveStructures(snapshot.candlesByTf, NAS100_CONFIG);
       const computed = evaluateM15Confluence(
@@ -264,7 +280,7 @@ export async function tickNasdaq(kv: KVNamespace, now: number, vetoCheck?: VetoC
         lastM15CloseMs,
       );
       computed.m15CloseTime = lastM15CloseMs;
-      ai = waitingNas(computed, !marketOpen);
+      ai = waitingNas(computed, !marketOpen, pauseReason);
     }
   }
 

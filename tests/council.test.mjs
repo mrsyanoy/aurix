@@ -220,6 +220,31 @@ test('closed market VETO: providerName containing Closed triggers volatility VET
   assert.match(vol.reasonBm, /Pasaran sedang tutup/i);
 });
 
+test('weekend and admin-paused VETO: blocks XAUUSD on Saturday/Sunday and when paused', () => {
+  // Saturday 2026-12-19 15:00 MYT
+  const saturdayMs = mytMs(2026, 12, 19, 15, 0);
+  const wk = evaluateAgentCouncil({
+    snapshot: makeSnapshot(saturdayMs),
+    ai: makeAi(),
+    newsEvents: [],
+    nowMs: saturdayMs,
+    asset: 'XAUUSD',
+  });
+  assert.equal(wk.decision, 'VETO');
+  assert.deepEqual(wk.vetoedBy, ['volatility']);
+  assert.match(wk.agents.find((a) => a.id === 'volatility').reasonBm, /hujung minggu/i);
+
+  const paused = evaluateAgentCouncil({
+    snapshot: makeSnapshot(NORMAL_TUESDAY_LONDON_MS, { providerName: 'Gold Spot · Engine Paused (Admin)' }),
+    ai: makeAi(),
+    newsEvents: [],
+    nowMs: NORMAL_TUESDAY_LONDON_MS,
+    asset: 'XAUUSD',
+  });
+  assert.equal(paused.decision, 'VETO');
+  assert.equal(paused.agents.find((a) => a.id === 'volatility').metric, 'PAUSED');
+});
+
 import { advance } from '../worker/book.ts';
 import { closeMs as fixtureCloseMs, snapshot as makeFixtureSnapshot } from './fixture.mjs';
 

@@ -10,6 +10,7 @@ import {
   Lock,
   LogOut,
   Plus,
+  Power,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -139,6 +140,10 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
   const [loadingList, setLoadingList] = useState<boolean>(false);
   const [adminErr, setAdminErr] = useState<string | null>(null);
   const [adminToast, setAdminToast] = useState<string | null>(null);
+  const [enginePaused, setEnginePaused] = useState<boolean>(false);
+  const [engineReasonInput, setEngineReasonInput] = useState<string>('');
+  const [xauMarketInfo, setXauMarketInfo] = useState<{ isOpen: boolean; reasonBm: string } | null>(null);
+  const [engineBusy, setEngineBusy] = useState<boolean>(false);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'UNUSED' | 'EXPIRED' | 'REVOKED'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
@@ -329,11 +334,65 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
     }
   }, [adminKeyValue]);
 
+  const fetchEngineControl = useCallback(async () => {
+    if (!adminKeyValue) return;
+    try {
+      const res = await apiPost<{
+        ok: boolean;
+        control?: { paused: boolean; reason?: string };
+        xauMarket?: { isOpen: boolean; reasonBm: string };
+      }>('/admin/engine', { adminKey: adminKeyValue });
+      if (res.ok && res.control) {
+        setEnginePaused(Boolean(res.control.paused));
+        setEngineReasonInput(res.control.reason || '');
+        if (res.xauMarket) setXauMarketInfo(res.xauMarket);
+      }
+    } catch {
+      // Ignore transient fetch errors; user can retry via toggle
+    }
+  }, [adminKeyValue]);
+
+  const handleToggleEngine = async (nextPaused: boolean) => {
+    if (!adminKeyValue) return;
+    setEngineBusy(true);
+    setAdminErr(null);
+    try {
+      const res = await apiPost<{
+        ok: boolean;
+        control?: { paused: boolean; reason?: string };
+        xauMarket?: { isOpen: boolean; reasonBm: string };
+        error?: string;
+      }>('/admin/engine', {
+        adminKey: adminKeyValue,
+        action: 'set',
+        paused: nextPaused,
+        reason: nextPaused ? engineReasonInput.trim() : '',
+      });
+      if (res.ok && res.control) {
+        setEnginePaused(Boolean(res.control.paused));
+        setEngineReasonInput(res.control.reason || '');
+        if (res.xauMarket) setXauMarketInfo(res.xauMarket);
+        showTempToast(
+          res.control.paused
+            ? 'Enjin signal DIMATIKAN (OFF) — tiada signal & settlement baharu.'
+            : 'Enjin signal DIHIDUPKAN (ON) — berjalan ikut jadual pasaran.'
+        );
+      } else {
+        setAdminErr(res.error || 'Gagal mengemas kini status suis enjin.');
+      }
+    } catch {
+      setAdminErr('Ralat sambungan semasa menukar suis enjin.');
+    } finally {
+      setEngineBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (role === 'admin' && showAdminModal) {
       fetchAdminKeys();
+      fetchEngineControl();
     }
-  }, [role, showAdminModal, fetchAdminKeys]);
+  }, [role, showAdminModal, fetchAdminKeys, fetchEngineControl]);
 
   const handleCreateKey = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -710,6 +769,67 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
                   <span>{adminErr}</span>
                 </div>
               )}
+
+              {/* Engine ON/OFF Master Switch + Automatic Weekend Schedule Status */}
+              <div className="bg-[#080B0F] border border-[#243142] rounded-xl p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Power className={`w-4 h-4 ${enginePaused ? 'text-rose-400' : 'text-[#00E676]'}`} />
+                    <span className="text-xs font-bold text-white">Suis Enjin Signal (ON / OFF)</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {xauMarketInfo && (
+                      <span
+                        className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                          xauMarketInfo.isOpen
+                            ? 'bg-[#00E676]/10 border-[#00E676]/35 text-[#00E676]'
+                            : 'bg-amber-500/15 border-amber-400/40 text-amber-300'
+                        }`}
+                      >
+                        {xauMarketInfo.isOpen ? 'XAU: Pasaran Buka' : 'XAU: Tutup Hujung Minggu (Auto)'}
+                      </span>
+                    )}
+                    <span
+                      className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
+                        enginePaused
+                          ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                          : 'bg-[#00E676]/15 border-[#00E676]/40 text-[#00E676]'
+                      }`}
+                    >
+                      {enginePaused ? 'SUIS ADMIN: OFF' : 'SUIS ADMIN: ON'}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  Sabtu &amp; Ahad ditutup secara automatik (Jumaat 17:00 ET – Ahad 18:00 ET). Guna suis manual ini untuk jeda tambahan semasa cuti umum atau penyelenggaraan.
+                </p>
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <input
+                    type="text"
+                    value={engineReasonInput}
+                    onChange={(e) => setEngineReasonInput(e.target.value)}
+                    placeholder="Nota jeda (pilihan, cth: Cuti Umum US)"
+                    className="flex-1 rounded-lg bg-[#05070A] border border-[#243142] focus:border-[#00E676] focus:outline-none px-3 py-1.5 text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={engineBusy}
+                    onClick={() => handleToggleEngine(!enginePaused)}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-1.5 shrink-0 ${
+                      enginePaused
+                        ? 'bg-[#00E676] text-[#05070A] hover:brightness-110'
+                        : 'bg-rose-500/20 text-rose-200 border border-rose-500/50 hover:bg-rose-500/30'
+                    }`}
+                  >
+                    <Power className="w-3.5 h-3.5" />
+                    {engineBusy
+                      ? 'Menyimpan...'
+                      : enginePaused
+                        ? 'Hidupkan Enjin (ON)'
+                        : 'Matikan Enjin (OFF)'}
+                  </button>
+                </div>
+              </div>
 
               {/* Create New Key Form */}
               <form

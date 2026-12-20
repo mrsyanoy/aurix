@@ -27,6 +27,15 @@ export type SignalFeed = {
   historyVersion: number;
   ambiguous: number;
 };
+export type EngineControlState = {
+  paused: boolean;
+  reason?: string;
+  updatedAtMs?: number;
+  marketOpen?: boolean;
+  marketClosedReason?: string;
+};
+
 export type LiveBook = { feed: SignalFeed; history: SignalRecord[]; serverTime: number;
   news?: { events: EconomicRelease[]; updatedAtMs: number | null; source: string | null; unavailable?: string };
-  council?: AgentCouncilResult };
+  council?: AgentCouncilResult;
+  engineControl?: EngineControlState };

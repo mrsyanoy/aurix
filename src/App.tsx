@@ -3477,11 +3477,23 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                   <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded bg-amber-500/20 text-amber-300 border border-amber-400/40 inline-flex items-center gap-1">
                     <WifiOff className="w-3 h-3" /> DEMO
                   </span>
-                ) : (
-                  <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded bg-[#00E676]/15 text-[#00E676] border border-[#00E676]/40 inline-flex items-center gap-1">
-                    <Wifi className="w-3 h-3" /> {asset === 'NAS100' ? (snapshot.providerName.includes('Closed') ? 'NAS100 · CLOSED' : 'LIVE · NQ=F') : 'LIVE · GOLD'}
-                  </span>
-                )}
+                ) : (() => {
+                  const isPaused = Boolean(book?.engineControl?.paused) || /paused/i.test(snapshot.providerName);
+                  const isClosed = !isPaused && (book?.engineControl?.marketOpen === false || /closed/i.test(snapshot.providerName));
+                  const badgeLabel = asset === 'NAS100'
+                    ? isPaused ? 'NAS100 · PAUSED' : isClosed ? 'NAS100 · CLOSED' : 'LIVE · NQ=F'
+                    : isPaused ? 'GOLD · PAUSED' : isClosed ? 'GOLD · CLOSED' : 'LIVE · GOLD';
+                  const badgeTone = isPaused
+                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                    : isClosed
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-400/40'
+                      : 'bg-[#00E676]/15 text-[#00E676] border-[#00E676]/40';
+                  return (
+                    <span className={`px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded border inline-flex items-center gap-1 ${badgeTone}`}>
+                      {isPaused || isClosed ? <Pause className="w-3 h-3" /> : <Wifi className="w-3 h-3" />} {badgeLabel}
+                    </span>
+                  );
+                })()}
               </div>
               <p className="text-xs sm:text-[11px] text-slate-400 flex items-center gap-1.5">
                 <Clock className="w-3 h-3 text-[#00E676]" />
@@ -3874,8 +3886,8 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
           ) : ['history', 'performance', 'leaderboard'].includes(activeTab) && (
             <div className="text-sm leading-relaxed text-slate-300">
               {lang === 'en'
-                ? 'Closed signals only. The first touch of TP1 or SL determines the result. Open signals and uncertain outcomes are excluded.'
-                : 'Rekod hanya dikira selepas harga menyentuh TP1 atau SL dahulu. Isyarat terbuka dan keputusan yang tidak pasti dikecualikan.'}
+                ? 'Closed signals only. Touching TP1 moves SL to Breakeven (0p); outcomes settle at TP2, Breakeven, or SL. Open signals and uncertain outcomes are excluded.'
+                : 'Rekod hanya dikira selepas tutup di TP2 (+60p/+70p), Breakeven (SL dialih ke entry selepas TP1), atau SL. Isyarat terbuka dan keputusan tidak pasti dikecualikan.'}
               {book!.feed.ambiguous > 0 && <span className="ml-2 text-amber-300">{lang === 'en' ? 'Uncertain' : 'Tidak pasti'} · {book!.feed.ambiguous}</span>}
             </div>
           )}
@@ -3935,6 +3947,11 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                         <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-[#00E676]/20 text-[#00E676] border border-[#00E676]/40">
                           {getSignalGrade(aiState.confluenceScore)}
                         </span>
+                        {active?.breakevenArmed && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-200 border border-amber-400/45">
+                            SL → BREAKEVEN
+                          </span>
+                        )}
                       </div>
                       <p className="text-sm sm:text-xs text-slate-300 mt-0.5">{active && <strong className="block mb-1 font-mono text-slate-100">{formatMytShort(active.timestampMs)} MYT · #{Math.floor(active.timestampMs / 60000)}</strong>}{aiState.biasSummary}</p>
                     </div>
@@ -4589,17 +4606,31 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               </div>
 
               <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="rounded-lg p-2.5 bg-rose-950/30 border border-rose-500/40">
-                  <div className="flex items-center justify-between text-[10px] text-rose-300 font-semibold">
+                <div
+                  className={`rounded-lg p-2.5 border ${
+                    active?.breakevenArmed
+                      ? 'bg-amber-950/30 border-amber-400/50'
+                      : 'bg-rose-950/30 border-rose-500/40'
+                  }`}
+                >
+                  <div
+                    className={`flex items-center justify-between text-[10px] font-semibold ${
+                      active?.breakevenArmed ? 'text-amber-300' : 'text-rose-300'
+                    }`}
+                  >
                     <span className="inline-flex items-center gap-1">
-                      <ShieldAlert className="w-3 h-3" /> SL
+                      <ShieldAlert className="w-3 h-3" /> {active?.breakevenArmed ? 'SL (BE)' : 'SL'}
                     </span>
-                    <span className="font-mono">-{tradeLevels.slPips} pip</span>
+                    <span className="font-mono">
+                      {active?.breakevenArmed ? '0 pip' : `-${tradeLevels.slPips} pip`}
+                    </span>
                   </div>
                   <div className="font-mono text-sm font-bold text-white mt-1">
-                    {tradeLevels.slPrice.toFixed(2)}
+                    {active?.breakevenArmed
+                      ? tradeLevels.entryPrice.toFixed(2)
+                      : tradeLevels.slPrice.toFixed(2)}
                   </div>
-                  {tradeLevels.lotScale != null && tradeLevels.lotScale < 1 && (
+                  {tradeLevels.lotScale != null && tradeLevels.lotScale < 1 && !active?.breakevenArmed && (
                     <button
                       type="button"
                       onClick={() => setLotSlPips(tradeLevels.slPips)}
@@ -4613,7 +4644,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
 
                 <div className="rounded-lg p-2.5 bg-[#00E676]/10 border border-[#00E676]/35">
                   <div className="flex items-center justify-between text-[10px] text-[#00E676] font-semibold">
-                    <span>TP1</span>
+                    <span>{active?.breakevenArmed ? 'TP1 ✓ BE' : 'TP1 · BE'}</span>
                     <span className="font-mono">+{tradeLevels.tp1Pips} pip</span>
                   </div>
                   <div className="font-mono text-sm font-bold text-white mt-1">

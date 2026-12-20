@@ -9,8 +9,9 @@ import { makeDB, mockEnv, request } from './db.mjs';
 
 const market = {
   marketSnapshot: async t => snapshot(1, 12.75, t),
+  // Raw high 2324 + offset 12.75 = 2336.75 (>= TP2 2335.5), raw low 2314 = 2326.75 (> SL 2323.5)
   bars: async (_tf, period, until, n) => Array.from({length:n}, (_,i) =>
-    ({time:until - (n-i)*period, high:2321, low:2314})),
+    ({time:until - (n-i)*period, high:2324, low:2314})),
 };
 
 test('customer and admin see identical, frozen records before and after settlement', async () => {
@@ -42,7 +43,8 @@ test('customer and admin see identical, frozen records before and after settleme
   assert.equal(second.feed.active,null);
   assert.equal(second.feed.ai.status,'WAIT');
   assert.equal(second.history.length,1);
-  assert.equal(second.history[0].pips,30);
+  assert.equal(second.history[0].outcome,'TP2 Hit');
+  assert.equal(second.history[0].pips,60);
   assert.deepEqual(second.history[0].levels,first.feed.active.levels);
   assert.equal((await post({...admin, key:client.key,action:'revoke'},'/admin/action')).status,200);
   assert.equal((await post(client)).status,403);
@@ -120,6 +122,63 @@ test('health confirms an initialized, fresh feed without revealing signal or acc
   assert.equal(status.signalsReady,true);
   assert.equal(status.feed,undefined);
   assert.equal(status.adminKey,undefined);
+});
+
+test('tick persists Breakeven arming across minutes and settles pullback at 0 pips', async () => {
+  const db = makeDB();
+  await tick(db, closeMs, market, undefined, DEFAULT_CONFIG);
+  // Minute 1: touch TP1 (2332.5 -> raw 2319.75) without touching TP2 (2335.5 -> raw 2322.75)
+  const tp1Only = { ...market, bars: async (_tf, period, until, n) => Array.from({ length: n }, (_, i) => ({ time: until - (n - i) * period, high: 2320.5, low: 2317 })) };
+  await tick(db, closeMs + minute, tp1Only, undefined, DEFAULT_CONFIG);
+  const mid = await readFeed(db);
+  assert.ok(mid.feed.active);
+  assert.equal(mid.feed.active.breakevenArmed, true);
+  assert.equal(mid.history.length, 0);
+  // Minute 2: pull back to entry (2329.5 -> raw 2316.75) -> closes as Breakeven (0p)
+  const pullback = { ...market, bars: async (_tf, period, until, n) => Array.from({ length: n }, (_, i) => ({ time: until - (n - i) * period, high: 2319, low: 2316.5 })) };
+  await tick(db, closeMs + 2 * minute, pullback, undefined, DEFAULT_CONFIG);
+  const done = await readFeed(db);
+  assert.equal(done.feed.active, null);
+  assert.equal(done.history.length, 1);
+  assert.equal(done.history[0].outcome, 'Breakeven');
+  assert.equal(done.history[0].pips, 0);
+});
+
+test('weekend auto-close and admin engine switch halt new signals and weekend settlement', async () => {
+  const db = makeDB();
+  // Saturday 2026-12-19 15:00 MYT (07:00 UTC) -> weekend closed
+  const satMs = Date.UTC(2026, 11, 19, 7, 0);
+  let barCalls = 0;
+  const wkMarket = {
+    marketSnapshot: async t => snapshot(1, 12.75, t),
+    bars: async () => { barCalls++; return []; },
+  };
+  await tick(db, satMs, wkMarket, undefined, DEFAULT_CONFIG);
+  const wk = await readFeed(db);
+  assert.equal(wk.feed.active, null);
+  assert.equal(wk.feed.ai.status, 'WAIT');
+  assert.match(wk.feed.snapshot.providerName, /Market Closed/i);
+  assert.equal(barCalls, 0);
+
+  // Admin manual OFF switch halts weekday trading via /admin/engine and engineControl
+  const env = mockEnv();
+  const admin = { adminKey: env.ADMIN_KEY };
+  assert.equal((await worker.fetch(request({ action: 'set', paused: true }, '/admin/engine'), env)).status, 401);
+  const setOff = await (await worker.fetch(request({ ...admin, action: 'set', paused: true, reason: 'Cuti Umum' }, '/admin/engine'), env)).json();
+  assert.equal(setOff.ok, true);
+  assert.equal(setOff.control.paused, true);
+  assert.equal(setOff.control.reason, 'Cuti Umum');
+
+  await tick(env.SIGNALS, closeMs, market, undefined, DEFAULT_CONFIG, setOff.control);
+  const pausedFeed = await readFeed(env.SIGNALS);
+  assert.equal(pausedFeed.feed.active, null);
+  assert.equal(pausedFeed.feed.ai.status, 'WAIT');
+  assert.match(pausedFeed.feed.snapshot.providerName, /Paused/i);
+  assert.match(pausedFeed.feed.ai.biasSummary, /Cuti Umum/);
+
+  const health = await (await worker.fetch(new Request('http://localhost/health'), env)).json();
+  assert.equal(health.enginePaused, true);
+  assert.equal(typeof health.xauMarketOpen, 'boolean');
 });
 
 test('tick defaults to XAU_MASTER_CONFIG and keeps legacy non-CHoCH fixtures in WAIT', async () => {

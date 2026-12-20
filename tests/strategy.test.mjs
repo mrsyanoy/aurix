@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { filterSignalsByPeriod, computePerformanceStats, evaluateVolatilityShield, DEFAULT_CONFIG, TF_DURATION_MS } from '../src/engine.ts';
+import { filterSignalsByPeriod, computePerformanceStats, evaluateVolatilityShield, getXauMarketStatus, isXauMarketOpen, DEFAULT_CONFIG, TF_DURATION_MS } from '../src/engine.ts';
 import { evaluateClosed, settle } from '../worker/strategy.ts';
 
 import { snapshot, closeMs, minute } from './fixture.mjs';
@@ -54,51 +54,92 @@ test('refuse demo, missing calibration, misaligned times and stale M15 data', ()
   assert.throws(() => evaluateClosed(feed, closeMs), /Missing M15/);
 });
 
-test('a BUY ignores earlier bars, uses its initial offset and stops at the first TP1 touch', () => {
+test('a BUY ignores earlier bars, arms Breakeven at TP1, and settles at TP2 or Breakeven', () => {
   const feed = snapshot(1);
   const { active } = evaluateClosed(feed, closeMs);
   feed.basisOffsetUsd = 100;
+  // entry=2329.5, offset=12.75 => raw entry=2316.75, TP1=2319.75, TP2=2322.75, SL=2310.75
   const earlier = rawBar(-1, 2200, 2400);
   const inside = rawBar(0, 2310.76, 2319.74);
-  assert.equal(settle(active, [earlier, inside]), null);
+  assert.equal(settle({ ...active }, [earlier, inside]), null);
 
-  const tp = rawBar(1, 2316, 2319.75);
-  const sl = rawBar(2, 2310.75, 2316);
-  assert.deepEqual(settle(active, [sl, earlier, inside, tp]), {
-    ...active, outcome: 'TP1 Hit', pips: 30, closedAtMs: closeMs + 2 * minute,
+  // Touching TP1 arms breakeven (stays open), then pulling back to entry closes as Breakeven (0p)
+  const tp1Bar = rawBar(1, 2316, 2319.75);
+  const beCopy = { ...active };
+  assert.equal(settle(beCopy, [earlier, inside, tp1Bar]), null);
+  assert.equal(beCopy.breakevenArmed, true);
+  const pullbackToEntry = rawBar(2, 2316.75, 2319);
+  assert.deepEqual(settle(beCopy, [pullbackToEntry]), {
+    ...beCopy, outcome: 'Breakeven', pips: 0, closedAtMs: closeMs + 3 * minute,
   });
-  assert.equal(settle(active, [sl]).pips, -60);
+
+  // Continuing from TP1 to TP2 settles as TP2 Hit (+60p)
+  const tp2Bar = rawBar(2, 2318, 2322.75);
+  const sl = rawBar(3, 2310.75, 2316);
+  const tpCopy = { ...active };
+  assert.deepEqual(settle(tpCopy, [sl, earlier, inside, tp1Bar, tp2Bar]), {
+    ...tpCopy, breakevenArmed: true, breakevenArmedAtMs: closeMs + 2 * minute, outcome: 'TP2 Hit', pips: 60, closedAtMs: closeMs + 3 * minute,
+  });
+  assert.equal(settle({ ...active }, [sl]).pips, -60);
 });
 
-test('SELL uses inverted levels and a negative basis, recording only the first reached level', () => {
+test('SELL uses inverted levels and a negative basis, arming BE at TP1 and settling at TP2 or SL', () => {
   const { active } = evaluateClosed(snapshot(-1, -5), closeMs);
   assert.equal(active.direction, 'SELL');
   assert.equal(active.entryPrice, 2270.5);
+  // basis=-5 => raw entry=2275.5, TP1=2272.5, TP2=2269.5, SL=2281.5
   const stop = rawBar(0, 2275, 2281.5);
-  const target = rawBar(1, 2272.5, 2275);
-  assert.deepEqual(settle(active, [stop, target]), {
+  const tp1 = rawBar(1, 2272.5, 2275);
+  const tp2 = rawBar(2, 2269.5, 2273);
+  assert.deepEqual(settle({ ...active }, [stop, tp1]), {
     ...active, outcome: 'Stop Loss', pips: -60, closedAtMs: closeMs + minute,
   });
-  assert.deepEqual(settle(active, [target]), {
-    ...active, outcome: 'TP1 Hit', pips: 30, closedAtMs: closeMs + 2 * minute,
+  const sCopy = { ...active };
+  assert.equal(settle(sCopy, [tp1]), null);
+  assert.equal(sCopy.breakevenArmed, true);
+  assert.deepEqual(settle(sCopy, [tp2]), {
+    ...sCopy, outcome: 'TP2 Hit', pips: 60, closedAtMs: closeMs + 3 * minute,
   });
 });
 
 test('a candle hitting both levels has no inferred win or loss in either direction', () => {
   for (const sign of [1, -1]) {
     const { active } = evaluateClosed(snapshot(sign), closeMs);
-    assert.equal(settle(active, [rawBar(0, 2200, 2400), rawBar(1, 2100, 2200)]), 'ambiguous');
+    assert.equal(settle({ ...active }, [rawBar(0, 2200, 2400), rawBar(1, 2100, 2200)]), 'ambiguous');
+    assert.equal(settle({ ...active, breakevenArmed: true }, [rawBar(0, 2200, 2400)]), 'ambiguous');
   }
 });
 
-test('performance includes only settled outcomes and no additional credit for TP2 or TP3', () => {
+test('performance tracks TP2 wins, Breakeven (0p) and Stop Loss accurately', () => {
   const { active } = evaluateClosed(snapshot(1, 0), closeMs);
-  const win = settle(active, [rawBar(0, 2328, 2350)]);
+  const win = settle({ ...active }, [rawBar(0, 2328, 2350)]);
+  const be = settle({ ...active, id: 'be-1', breakevenArmed: true }, [rawBar(0, 2329.5, 2331)]);
   const loss = settle({ ...active, id: 'another' }, [rawBar(0, 2320, 2330)]);
-  const stats = computePerformanceStats([win, loss]);
-  assert.equal(stats.totalSignals, 2);
-  assert.equal(stats.netPips, -30);
-  assert.equal(stats.winRate, 50);
+  const stats = computePerformanceStats([win, be, loss]);
+  assert.equal(stats.totalSignals, 3);
+  assert.equal(stats.tpHitCount, 1);
+  assert.equal(stats.breakevenCount, 1);
+  assert.equal(stats.stopLossCount, 1);
+  assert.equal(stats.netPips, 0);
+});
+
+test('XAU market hours automatically close on weekends in New York time (winter & summer DST)', () => {
+  // Winter (EST = UTC-5): Fri 16:59 ET = Fri 21:59 UTC (OPEN), Fri 17:00 ET = Fri 22:00 UTC (CLOSED)
+  assert.equal(isXauMarketOpen(Date.UTC(2026, 11, 18, 21, 59)), true);
+  assert.equal(isXauMarketOpen(Date.UTC(2026, 11, 18, 22, 0)), false);
+  // Saturday & Sunday midday MYT -> CLOSED
+  assert.equal(isXauMarketOpen(Date.UTC(2026, 11, 19, 10, 0)), false);
+  assert.equal(isXauMarketOpen(Date.UTC(2026, 11, 20, 12, 0)), false);
+  // Winter reopen: Sun 18:00 ET = Sun 23:00 UTC (Mon 07:00 MYT) -> OPEN
+  assert.equal(isXauMarketOpen(Date.UTC(2026, 11, 20, 22, 59)), false);
+  assert.equal(isXauMarketOpen(Date.UTC(2026, 11, 20, 23, 0)), true);
+  // Summer DST (EDT = UTC-4): Fri 17:00 EDT = Fri 21:00 UTC (Sat 05:00 MYT) -> CLOSED
+  assert.equal(isXauMarketOpen(Date.UTC(2026, 6, 17, 20, 59)), true);
+  assert.equal(isXauMarketOpen(Date.UTC(2026, 6, 17, 21, 0)), false);
+  // Summer reopen: Sun 18:00 EDT = Sun 22:00 UTC (Mon 06:00 MYT) -> OPEN
+  assert.equal(isXauMarketOpen(Date.UTC(2026, 6, 19, 21, 59)), false);
+  assert.equal(isXauMarketOpen(Date.UTC(2026, 6, 19, 22, 0)), true);
+  assert.match(getXauMarketStatus(Date.UTC(2026, 11, 20, 12, 0)).reasonBm, /hujung minggu/i);
 });
 
 test('performance follows the close date in MYT, even when opened the previous day', () => {

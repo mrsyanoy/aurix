@@ -2,6 +2,7 @@ import {
   calculateATR,
   computeMTFTrends,
   getKillzoneStatus,
+  getXauMarketStatus,
   toMytDate,
   type AIEngineResult,
   type FeedSnapshot,
@@ -199,8 +200,21 @@ function evaluateNewsAgent(
   };
 }
 
-function evaluateVolatilityAgent(snapshot: FeedSnapshot, nowMs: number): CouncilAgentReport {
-  if (/closed/i.test(String(snapshot.providerName || ''))) {
+function evaluateVolatilityAgent(snapshot: FeedSnapshot, nowMs: number, asset?: string): CouncilAgentReport {
+  const provider = String(snapshot.providerName || '');
+  if (/paused/i.test(provider)) {
+    return {
+      id: 'volatility',
+      nameBm: 'Ejen Volatiliti & Risiko',
+      nameEn: 'Volatility & Risk Agent',
+      verdict: 'VETO',
+      reasonBm: 'Enjin signal dijeda secara manual oleh Admin (OFF).',
+      reasonEn: 'Signal engine is manually paused by Admin (OFF).',
+      metric: 'PAUSED',
+    };
+  }
+
+  if (/closed/i.test(provider)) {
     return {
       id: 'volatility',
       nameBm: 'Ejen Volatiliti & Risiko',
@@ -210,6 +224,21 @@ function evaluateVolatilityAgent(snapshot: FeedSnapshot, nowMs: number): Council
       reasonEn: 'Market is currently closed — no liquidity for entries.',
       metric: 'CLOSED',
     };
+  }
+
+  if (String(asset || 'XAUUSD').toUpperCase() !== 'NAS100') {
+    const mkt = getXauMarketStatus(nowMs);
+    if (!mkt.isOpen) {
+      return {
+        id: 'volatility',
+        nameBm: 'Ejen Volatiliti & Risiko',
+        nameEn: 'Volatility & Risk Agent',
+        verdict: 'VETO',
+        reasonBm: 'Pasaran XAU/USD tutup hujung minggu (Sabtu–Ahad) — tiada kecairan broker untuk entry.',
+        reasonEn: 'XAU/USD market is closed for the weekend (Sat–Sun) — no broker liquidity for entries.',
+        metric: 'CLOSED',
+      };
+    }
   }
 
   const myt = toMytDate(nowMs);
@@ -308,12 +337,13 @@ export function evaluateAgentCouncil({
   ai,
   newsEvents,
   nowMs,
+  asset,
 }: EvaluateAgentCouncilInput): AgentCouncilResult {
   const agents: CouncilAgentReport[] = [
     evaluateStructureAgent(ai),
     evaluateTrendAgent(snapshot),
     evaluateNewsAgent(newsEvents, nowMs),
-    evaluateVolatilityAgent(snapshot, nowMs),
+    evaluateVolatilityAgent(snapshot, nowMs, asset),
     evaluateSessionAgent(nowMs),
   ];
 

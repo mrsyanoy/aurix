@@ -27,6 +27,9 @@ export type LiveSignal = Omit<SignalRecord, 'outcome' | 'pips' | 'closedAtMs'> &
   basisOffsetUsd: number;
   zoneLow: number;
   zoneHigh: number;
+  /** Once price reaches TP1, stop moves to entry (Breakeven) for subsequent bars. */
+  breakevenArmed?: boolean;
+  breakevenArmedAtMs?: number;
 };
 
 const sessions = { asia: 'Asia', london: 'London', newyork: 'New York' } as const;
@@ -89,26 +92,75 @@ export function evaluateClosed(
   };
 }
 
-/** The caller supplies gap-checked, fully closed, unadjusted one-minute candles. */
+/**
+ * The caller supplies gap-checked, fully closed, unadjusted one-minute candles.
+ * Risk management rule:
+ * - Before TP1 is touched: TP2 closes as 'TP2 Hit' (+tp2Pips); SL closes as 'Stop Loss' (-slPips);
+ *   touching TP1 arms Breakeven (SL moves to entryPrice starting on the next 1m bar).
+ * - After Breakeven is armed: TP2 closes as 'TP2 Hit' (+tp2Pips); returning to entryPrice closes as 'Breakeven' (0 pips).
+ */
 export function settle(signal: LiveSignal, bars: Candle[]): SignalRecord | 'ambiguous' | null {
   const { levels, basisOffsetUsd, direction } = signal;
+  let armed = Boolean(signal.breakevenArmed);
+
   for (const bar of [...bars].sort((a, b) => a.time - b.time)) {
     if (bar.time < signal.timestampMs) continue;
     const high = roundPrice(bar.high + basisOffsetUsd);
     const low = roundPrice(bar.low + basisOffsetUsd);
-    const target = direction === 'BUY' ? high >= levels.tp1Price : low <= levels.tp1Price;
-    const stopped = direction === 'BUY' ? low <= levels.slPrice : high >= levels.slPrice;
-    // If the first hit was in a candle which straddles publication, its
-    // high/low may predate the signal. Never count that as a win or loss.
-    if ((target || stopped) && bar.time < (signal.publishedAtMs ?? signal.timestampMs)) return 'ambiguous';
-    if (target && stopped) return 'ambiguous';
-    if (target || stopped) {
-      return {
-        ...signal,
-        closedAtMs: bar.time + 60_000,
-        outcome: target ? 'TP1 Hit' : 'Stop Loss',
-        pips: target ? levels.tp1Pips : -levels.slPips,
-      };
+    const predatesPublish = bar.time < (signal.publishedAtMs ?? signal.timestampMs);
+
+    const hitTp2 = direction === 'BUY' ? high >= levels.tp2Price : low <= levels.tp2Price;
+
+    if (!armed) {
+      const hitTp1 = direction === 'BUY' ? high >= levels.tp1Price : low <= levels.tp1Price;
+      const hitSl = direction === 'BUY' ? low <= levels.slPrice : high >= levels.slPrice;
+      // If the first hit was in a candle which straddles publication, its
+      // high/low may predate the signal. Never count that as a win or loss.
+      if ((hitTp1 || hitTp2 || hitSl) && predatesPublish) return 'ambiguous';
+      if ((hitTp1 || hitTp2) && hitSl) return 'ambiguous';
+      if (hitTp2) {
+        signal.breakevenArmed = true;
+        signal.breakevenArmedAtMs = signal.breakevenArmedAtMs ?? bar.time + 60_000;
+        return {
+          ...signal,
+          closedAtMs: bar.time + 60_000,
+          outcome: 'TP2 Hit',
+          pips: levels.tp2Pips,
+        };
+      }
+      if (hitSl) {
+        return {
+          ...signal,
+          closedAtMs: bar.time + 60_000,
+          outcome: 'Stop Loss',
+          pips: -levels.slPips,
+        };
+      }
+      if (hitTp1) {
+        armed = true;
+        signal.breakevenArmed = true;
+        signal.breakevenArmedAtMs = bar.time + 60_000;
+      }
+    } else {
+      const hitBe = direction === 'BUY' ? low <= levels.entryPrice : high >= levels.entryPrice;
+      if ((hitTp2 || hitBe) && predatesPublish) return 'ambiguous';
+      if (hitTp2 && hitBe) return 'ambiguous';
+      if (hitTp2) {
+        return {
+          ...signal,
+          closedAtMs: bar.time + 60_000,
+          outcome: 'TP2 Hit',
+          pips: levels.tp2Pips,
+        };
+      }
+      if (hitBe) {
+        return {
+          ...signal,
+          closedAtMs: bar.time + 60_000,
+          outcome: 'Breakeven',
+          pips: 0,
+        };
+      }
     }
   }
   return null;

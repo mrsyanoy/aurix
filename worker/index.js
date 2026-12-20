@@ -9,6 +9,7 @@ import { readFeed, tick } from './book.ts';
 import { isNasdaqReady, readNasdaqFeed, tickNasdaq } from './nasdaq.ts';
 import { economicCalendar } from './news.ts';
 import { evaluateAgentCouncil } from '../src/council.ts';
+import { getXauMarketStatus, isXauMarketOpen } from '../src/engine.ts';
 import {
   PUSH_LAST_NAS_KEY,
   PUSH_LAST_XAU_KEY,
@@ -19,6 +20,23 @@ import {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const KEY_PREFIX = 'key:';
+const ENGINE_CONTROL_KEY = 'engine:control';
+
+async function readEngineControl(env) {
+  if (!env?.ACCESS_KEYS) return { paused: false, reason: '', updatedAtMs: 0 };
+  try {
+    const raw = await env.ACCESS_KEYS.get(ENGINE_CONTROL_KEY);
+    if (!raw) return { paused: false, reason: '', updatedAtMs: 0 };
+    const parsed = JSON.parse(raw);
+    return {
+      paused: Boolean(parsed?.paused),
+      reason: String(parsed?.reason || ''),
+      updatedAtMs: Number(parsed?.updatedAtMs || 0),
+    };
+  } catch {
+    return { paused: false, reason: '', updatedAtMs: 0 };
+  }
+}
 
 function corsHeaders(request, env) {
   const origin = request.headers.get('Origin') || '*';
@@ -171,14 +189,14 @@ function buildSignalPushPayload(assetLabel, active) {
   };
 }
 
-async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = []) {
+async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = [], engineControl = { paused: false }) {
   const pub = String(env.VAPID_PUBLIC_KEY || '').trim();
   const priv = String(env.VAPID_PRIVATE_KEY || '').trim();
   if (!pub || !priv || !env.ACCESS_KEYS) return;
   const subject = String(env.VAPID_SUBJECT || 'mailto:alerts@aurix.app').trim();
 
   const signalPayloads = [];
-  if (xauFeed?.active?.id) {
+  if (!engineControl?.paused && isXauMarketOpen(now) && xauFeed?.active?.id) {
     const xauCouncil = xauFeed.snapshot && xauFeed.ai
       ? evaluateAgentCouncil({ snapshot: xauFeed.snapshot, ai: xauFeed.ai, newsEvents, nowMs: now, asset: 'XAUUSD' })
       : null;
@@ -190,7 +208,7 @@ async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = []) {
       }
     }
   }
-  if (nasFeed?.active?.id) {
+  if (!engineControl?.paused && nasFeed?.active?.id) {
     const nasCouncil = nasFeed.snapshot && nasFeed.ai
       ? evaluateAgentCouncil({ snapshot: nasFeed.snapshot, ai: nasFeed.ai, newsEvents, nowMs: now, asset: 'NAS100' })
       : null;
@@ -283,10 +301,11 @@ export default {
       const res = evaluateAgentCouncil({ snapshot, ai, newsEvents, nowMs: ts, asset });
       return res.decision === 'VETO' ? { vetoed: true, reason: res.headlineBm } : { vetoed: false };
     };
-    await tick(env.SIGNALS, now, undefined, makeVetoCheck('XAUUSD'));
+    const control = await readEngineControl(env);
+    await tick(env.SIGNALS, now, undefined, makeVetoCheck('XAUUSD'), undefined, control);
     let nasFeed = null;
     if (env.ACCESS_KEYS) {
-      nasFeed = await tickNasdaq(env.ACCESS_KEYS, now, makeVetoCheck('NAS100')).catch((err) => {
+      nasFeed = await tickNasdaq(env.ACCESS_KEYS, now, makeVetoCheck('NAS100'), control).catch((err) => {
         console.error('NAS100 tick error:', err instanceof Error ? err.message : String(err));
         return null;
       });
@@ -304,7 +323,7 @@ export default {
         }
       }
     }
-    await dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents).catch((err) => {
+    await dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents, control).catch((err) => {
       console.error('Cron push dispatch error:', err instanceof Error ? err.message : String(err));
     });
   },
@@ -325,6 +344,8 @@ export default {
         lastUpdate = row?.updated;
       }
       const nas100Ready = env.ACCESS_KEYS ? await isNasdaqReady(env.ACCESS_KEYS, now) : false;
+      const control = await readEngineControl(env);
+      const xauMarket = getXauMarketStatus(now);
       return jsonResp(
         {
           ok: true,
@@ -334,6 +355,8 @@ export default {
           signalsBound: Boolean(env.SIGNALS),
           signalsReady: Number.isFinite(lastUpdate) && now >= lastUpdate && now - lastUpdate <= 150000,
           nas100Ready,
+          enginePaused: control.paused,
+          xauMarketOpen: xauMarket.isOpen,
           pushConfigured: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY),
           serverTime: now,
         },
@@ -383,6 +406,18 @@ export default {
           : env.SIGNALS && (await readFeed(env.SIGNALS, body.historyVersion, body.snapshotMs));
       if (!result) return jsonResp({ok:false, error:'Menunggu data pelayan.'}, 503, request, env);
       const news = await economicCalendar(env, now);
+      const control = await readEngineControl(env);
+      const xauMarket = getXauMarketStatus(now);
+      const providerName = String(result.feed?.snapshot?.providerName || '');
+      const marketOpen =
+        asset === 'NAS100'
+          ? !/closed|paused/i.test(providerName)
+          : xauMarket.isOpen;
+      const engineControl = {
+        ...control,
+        marketOpen,
+        ...(asset === 'XAUUSD' && !xauMarket.isOpen ? { marketClosedReason: xauMarket.reasonBm } : {}),
+      };
       const council =
         result.feed?.snapshot && result.feed?.ai
           ? evaluateAgentCouncil({
@@ -394,7 +429,7 @@ export default {
             })
           : undefined;
       return jsonResp(
-        { ok: true, asset, serverTime: now, ...result, news, ...(council ? { council } : {}) },
+        { ok: true, asset, serverTime: now, ...result, news, engineControl, ...(council ? { council } : {}) },
         200,
         request,
         env
@@ -579,6 +614,24 @@ export default {
       const auth = checkAdmin(body, request, env);
       if (!auth.ok) return jsonResp({ ok: false, error: auth.error }, 401, request, env);
       return jsonResp({ ok: true, serverTime: now }, 200, request, env);
+    }
+
+    // 2b. Admin Engine ON/OFF control (manual override on top of automatic weekend close)
+    if (path === '/admin/engine') {
+      const auth = checkAdmin(body, request, env);
+      if (!auth.ok) return jsonResp({ ok: false, error: auth.error }, 401, request, env);
+      const xauMarket = getXauMarketStatus(now);
+      if (body.action === 'set') {
+        const next = {
+          paused: Boolean(body.paused),
+          reason: String(body.reason || '').trim().slice(0, 140),
+          updatedAtMs: now,
+        };
+        await env.ACCESS_KEYS.put(ENGINE_CONTROL_KEY, JSON.stringify(next));
+        return jsonResp({ ok: true, control: next, xauMarket, serverTime: now }, 200, request, env);
+      }
+      const control = await readEngineControl(env);
+      return jsonResp({ ok: true, control, xauMarket, serverTime: now }, 200, request, env);
     }
 
     // 3. Admin create key (default 14 days = 2 weeks)

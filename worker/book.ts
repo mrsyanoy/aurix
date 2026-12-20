@@ -1,8 +1,19 @@
 import { evaluateClosed, settle, type LiveSignal } from './strategy.ts';
-import { TF_DURATION_MS, XAU_MASTER_CONFIG, type AIEngineResult, type EngineConfig, type FeedSnapshot, type SignalRecord } from '../src/engine.ts';
+import {
+  TF_DURATION_MS,
+  XAU_MASTER_CONFIG,
+  computeMTFTrends,
+  evaluateM15Confluence,
+  getXauMarketStatus,
+  type AIEngineResult,
+  type EngineConfig,
+  type FeedSnapshot,
+  type SignalRecord,
+} from '../src/engine.ts';
+import { resolveStructures, resolveZones } from '../src/xauMaster.ts';
 import { bars, marketSnapshot, minute } from './market.ts';
 
-import type { SignalFeed } from '../src/feedTypes.ts';
+import type { EngineControlState, SignalFeed } from '../src/feedTypes.ts';
 
 export type VetoCheck = (
   snapshot: FeedSnapshot,
@@ -14,25 +25,37 @@ type Closure = { state: 'ambiguous' | 'closed'; record: SignalRecord | LiveSigna
 type Change = { feed: SignalFeed, closure?: Closure, opened?: LiveSignal };
 const m15 = TF_DURATION_MS.M15;
 const liveMarket = {bars, marketSnapshot};
-const waiting = (ai: AIEngineResult): AIEngineResult => ({
-  ...ai, status: 'WAIT', biasSummary: 'Menunggu pengesahan baharu selepas penutupan M15.'
+const waiting = (ai: AIEngineResult, reason?: string): AIEngineResult => ({
+  ...ai, status: 'WAIT', biasSummary: reason || 'Menunggu pengesahan baharu selepas penutupan M15.'
 });
 
 // Cron is the only writer. A missed run may settle an already issued signal,
 // but cannot manufacture trades or wins for an earlier, unpublished setup.
 export async function advance(prev: SignalFeed | null, now: number,
-  market = liveMarket, vetoCheck?: VetoCheck, config: EngineConfig = XAU_MASTER_CONFIG): Promise<Change | null> {
+  market = liveMarket, vetoCheck?: VetoCheck, config: EngineConfig = XAU_MASTER_CONFIG,
+  engineControl?: Pick<EngineControlState, 'paused' | 'reason'>): Promise<Change | null> {
   const end = now - now % minute;
   if (prev && end <= prev.updatedAtMs) return null;
   const boundary = end - end % m15;
-  let active = prev?.active ?? null;
+  const marketStatus = getXauMarketStatus(now);
+  const pausedByAdmin = Boolean(engineControl?.paused);
+  const halted = pausedByAdmin || !marketStatus.isOpen;
+  const haltReason = pausedByAdmin
+    ? `Enjin dijeda secara manual oleh Admin.${engineControl?.reason ? ` (${engineControl.reason})` : ''}`
+    : marketStatus.reasonBm;
+
+  let active = prev?.active ? { ...prev.active } : null;
   let ai = prev?.ai;
   let checked = prev?.checkedMs ?? end;
   let historyVersion = prev?.historyVersion ?? 0;
   let ambiguous = prev?.ambiguous ?? 0;
   let closure: Closure | undefined;
   let opened: LiveSignal | undefined;
-  if (active && checked < end) {
+  if (halted) {
+    // Freeze settlement while weekend-closed or manually paused so thin crypto
+    // weekend bars are never replayed when the broker market reopens.
+    checked = end;
+  } else if (active && checked < end) {
     const count = Math.min(1000, (end - checked) / minute);
     const until = checked + count * minute;
     const result = settle(active, await market.bars('1m', minute, until, count));
@@ -49,7 +72,7 @@ export async function advance(prev: SignalFeed | null, now: number,
       ai = waiting(ai!);
     } else if (checked < end) {
       // Mark a delayed book stale until all missing minutes have been processed.
-      return {feed: {...prev!, checkedMs: checked}};
+      return {feed: {...prev!, active, checkedMs: checked}};
     }
   }
 
@@ -60,8 +83,24 @@ export async function advance(prev: SignalFeed | null, now: number,
     snapshot = await market.marketSnapshot(close, active?.basisOffsetUsd ??
       (newBoundary ? undefined : prev?.snapshot.basisOffsetUsd));
   }
+  if (halted && snapshot) {
+    snapshot = {
+      ...snapshot,
+      providerName: pausedByAdmin ? 'Gold Spot · Engine Paused (Admin)' : 'Gold Spot · Market Closed (Weekend)',
+    };
+  }
 
-  if (!active && newBoundary) {
+  if (halted) {
+    if (!active && (newBoundary || !ai)) {
+      const zones = resolveZones(snapshot.candlesByTf, snapshot.lastPrice, config);
+      const structures = resolveStructures(snapshot.candlesByTf, config);
+      const computed = evaluateM15Confluence(
+        snapshot.candlesByTf, zones, structures, computeMTFTrends(snapshot.candlesByTf), config, boundary,
+      );
+      computed.m15CloseTime = boundary;
+      ai = waiting(computed, haltReason);
+    }
+  } else if (!active && newBoundary) {
     const decision = evaluateClosed(snapshot, boundary, config);
     ai = decision.ai;
     // Publish only on a fresh boundary. No retroactive trades on startup.
@@ -89,11 +128,11 @@ export async function advance(prev: SignalFeed | null, now: number,
 
 // D1 batches are atomic. Guard all writes by the same previous revision so
 // two concurrent cron runs cannot overwrite one another or double-count a win.
-export async function tick(db: D1Database, now: number, market?: Parameters<typeof advance>[2], vetoCheck?: VetoCheck, config: EngineConfig = XAU_MASTER_CONFIG) {
+export async function tick(db: D1Database, now: number, market?: Parameters<typeof advance>[2], vetoCheck?: VetoCheck, config: EngineConfig = XAU_MASTER_CONFIG, engineControl?: Pick<EngineControlState, 'paused' | 'reason'>) {
   const row = await db.prepare('SELECT revision,payload FROM signal_state WHERE id=1')
     .first<{revision: number, payload: string | null}>();
   if (!row) throw new Error('Apply worker/schema.sql first');
-  const change = await advance(row.payload ? JSON.parse(row.payload) : null, now, market, vetoCheck, config);
+  const change = await advance(row.payload ? JSON.parse(row.payload) : null, now, market, vetoCheck, config, engineControl);
   if (!change) return;
   const guard = ' AND (SELECT revision FROM signal_state WHERE id=1)=?';
   const batch = [];

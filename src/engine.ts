@@ -8,7 +8,68 @@ export type StructureType = 'BOS' | 'CHoCH';
 export type BreakoutType = 'SBO' | 'RBO';
 export type SignalOutcome = 'TP1 Hit' | 'TP2 Hit' | 'TP3 Hit' | 'Breakeven' | 'Stop Loss';
 export type HistoryPeriodFilter = 'Hari' | 'Minggu' | 'Bulan' | 'Semua';
-export type VolatilityRegime = 'NORMAL' | 'HIGH_VOLATILITY' | 'WHIPSAW' | 'MONDAY_OPEN';
+export type VolatilityRegime = 'NORMAL' | 'HIGH_VOLATILITY' | 'WHIPSAW' | 'MONDAY_OPEN' | 'MARKET_CLOSED';
+
+export interface XauMarketStatus {
+  isOpen: boolean;
+  reasonBm: string;
+  reasonEn: string;
+}
+
+const NY_PARTS_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  weekday: 'short',
+  hour: '2-digit',
+  hour12: false,
+});
+
+/**
+ * Official CME/Spot XAU/USD market hours in America/New_York (auto-adjusts for US DST):
+ * Closed Friday 17:00 ET through Sunday 18:00 ET (Saturday ~05:00/06:00 MYT to Monday ~06:00/07:00 MYT).
+ */
+export function getXauMarketStatus(nowUtcMs: number): XauMarketStatus {
+  let weekday = '';
+  let hour = 0;
+  try {
+    const parts = NY_PARTS_FMT.formatToParts(new Date(nowUtcMs));
+    for (const p of parts) {
+      if (p.type === 'weekday') weekday = p.value;
+      else if (p.type === 'hour') hour = Number(p.value) % 24;
+    }
+  } catch {
+    // Fallback to MYT (UTC+8): Saturday 06:00 -> Monday 06:00
+    const myt = toMytDate(nowUtcMs);
+    const d = myt.getUTCDay();
+    const h = myt.getUTCHours();
+    const closedFallback = (d === 6 && h >= 6) || d === 0 || (d === 1 && h < 6);
+    if (closedFallback) {
+      return {
+        isOpen: false,
+        reasonBm: 'Pasaran XAU/USD tutup hujung minggu (Sabtu–Ahad). Enjin dijeda automatik sehingga Isnin.',
+        reasonEn: 'XAU/USD market is closed for the weekend (Sat–Sun). Engine is automatically paused until Monday.',
+      };
+    }
+    return { isOpen: true, reasonBm: 'Pasaran XAU/USD dibuka.', reasonEn: 'XAU/USD market is open.' };
+  }
+
+  const closed =
+    (weekday === 'Fri' && hour >= 17) ||
+    weekday === 'Sat' ||
+    (weekday === 'Sun' && hour < 18);
+
+  if (closed) {
+    return {
+      isOpen: false,
+      reasonBm: 'Pasaran XAU/USD tutup hujung minggu (Jumaat 17:00 ET – Ahad 18:00 ET). Signal & settlement dijeda automatik.',
+      reasonEn: 'XAU/USD market is closed for the weekend (Fri 17:00 ET – Sun 18:00 ET). Signals & settlement are paused automatically.',
+    };
+  }
+  return { isOpen: true, reasonBm: 'Pasaran XAU/USD dibuka.', reasonEn: 'XAU/USD market is open.' };
+}
+
+export function isXauMarketOpen(nowUtcMs: number): boolean {
+  return getXauMarketStatus(nowUtcMs).isOpen;
+}
 
 export interface VolatilityShield {
   regime: VolatilityRegime;
@@ -967,10 +1028,11 @@ export function evaluateVolatilityShield(
   config: EngineConfig,
   nowUtcMs: number
 ): VolatilityShield {
+  const marketStatus = getXauMarketStatus(nowUtcMs);
   const myt = toMytDate(nowUtcMs);
   const mytDay = myt.getUTCDay(); // 1 = Monday
   const mytHour = myt.getUTCHours();
-  const mondayCooldown = mytDay === 1 && mytHour >= 6 && mytHour < 9;
+  const mondayCooldown = marketStatus.isOpen && mytDay === 1 && mytHour >= 6 && mytHour < 9;
 
   const atr14 = calculateATR(m15Candles, 14);
   const trs: number[] = [];
@@ -1006,7 +1068,8 @@ export function evaluateVolatilityShield(
   const highVolatility = atrRatio >= 1.8;
 
   let regime: VolatilityRegime = 'NORMAL';
-  if (mondayCooldown) regime = 'MONDAY_OPEN';
+  if (!marketStatus.isOpen) regime = 'MARKET_CLOSED';
+  else if (mondayCooldown) regime = 'MONDAY_OPEN';
   else if (whipsawDetected) regime = 'WHIPSAW';
   else if (highVolatility) regime = 'HIGH_VOLATILITY';
 
@@ -1024,7 +1087,10 @@ export function evaluateVolatilityShield(
   let label = `Normal · ATR ${atrRatio.toFixed(1)}×`;
   let reason = `Volatiliti terkawal (ATR M15 $${atr14.toFixed(2)}, ${atrRatio.toFixed(1)}× purata).`;
 
-  if (regime === 'MONDAY_OPEN') {
+  if (regime === 'MARKET_CLOSED') {
+    label = 'Pasaran Tutup · Hujung Minggu';
+    reason = marketStatus.reasonBm;
+  } else if (regime === 'MONDAY_OPEN') {
     label = `Isnin Pagi · Cooldown`;
     reason = `Tetingkap pembukaan Isnin (06:00–09:00 MYT) — risiko gap & stop-hunt tinggi. Signal ditahan sementara.`;
   } else if (regime === 'WHIPSAW') {
@@ -1046,7 +1112,7 @@ export function evaluateVolatilityShield(
     defenseMode,
     mondayCooldown,
     whipsawDetected,
-    signalBlocked: false,
+    signalBlocked: !marketStatus.isOpen,
     recommendedSlPips,
     lotScale,
     label,
@@ -1204,11 +1270,21 @@ export function evaluateM15Confluence(
     mtfBiasAligned &&
     confluenceScore >= config.confluenceThreshold;
 
+  // Always flag hard-block regimes on volatility so downstream engines (e.g. XAU Master) respect them too.
+  if (
+    volatility.regime === 'MARKET_CLOSED' ||
+    volatility.mondayCooldown ||
+    (volatility.regime === 'WHIPSAW' && volatility.atrRatio >= 2.5)
+  ) {
+    volatility.signalBlocked = true;
+  }
+
   if (rawQualified && candidateDirection) {
+    const blockedByMarket = volatility.regime === 'MARKET_CLOSED';
     const blockedByMonday = volatility.mondayCooldown;
     const blockedByWhipsaw =
       volatility.regime === 'WHIPSAW' && (volatility.atrRatio >= 2.5 || confluenceScore < 80);
-    if (blockedByMonday || blockedByWhipsaw) {
+    if (blockedByMarket || blockedByMonday || blockedByWhipsaw) {
       volatility.signalBlocked = true;
       status = 'WAIT';
     } else {
