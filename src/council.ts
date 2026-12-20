@@ -307,7 +307,7 @@ function evaluateVolatilityAgent(snapshot: FeedSnapshot, nowMs: number, asset?: 
   };
 }
 
-function evaluateSessionAgent(nowMs: number): CouncilAgentReport {
+function evaluateSessionAgent(nowMs: number, asset?: string): CouncilAgentReport {
   const { activeWindow } = getKillzoneStatus(nowMs);
   if (activeWindow) {
     return {
@@ -318,6 +318,19 @@ function evaluateSessionAgent(nowMs: number): CouncilAgentReport {
       reasonBm: `Sesi Killzone ${activeWindow.name} sedang aktif (${activeWindow.label}).`,
       reasonEn: `${activeWindow.name} Killzone session is active (${activeWindow.label}).`,
       metric: `${activeWindow.shortTag} · ${activeWindow.label}`,
+    };
+  }
+
+  // XAUUSD: strictly block Off-Session entries (backtest showed Off-Session drives the bulk of losses)
+  if (String(asset || 'XAUUSD').toUpperCase() !== 'NAS100') {
+    return {
+      id: 'session',
+      nameBm: 'Ejen Sesi Killzone',
+      nameEn: 'Killzone Session Agent',
+      verdict: 'VETO',
+      reasonBm: 'Di luar sesi Killzone MYT (Asia 08–11 · London 15–18 · NY 21–00) — entry XAUUSD disekat untuk elak overtrading luar sesi.',
+      reasonEn: 'Outside MYT Killzone windows (Asia 08–11 · London 15–18 · NY 21–00) — XAUUSD entries are blocked off-session.',
+      metric: 'OFF-SESSION',
     };
   }
 
@@ -344,7 +357,7 @@ export function evaluateAgentCouncil({
     evaluateTrendAgent(snapshot),
     evaluateNewsAgent(newsEvents, nowMs),
     evaluateVolatilityAgent(snapshot, nowMs, asset),
-    evaluateSessionAgent(nowMs),
+    evaluateSessionAgent(nowMs, asset),
   ];
 
   const vetoedBy = agents.filter((a) => a.verdict === 'VETO').map((a) => a.id);

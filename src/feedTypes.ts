@@ -12,6 +12,7 @@ export const NAS100_CONFIG: EngineConfig = {
   tp1Pips: 35,
   tp2Pips: 70,
   tp3Pips: 120,
+  beTriggerPips: 45,
   confluenceThreshold: 60,
   brokerOffsetUsd: 0,
   zoneEngine: 'xauMaster',

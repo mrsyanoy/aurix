@@ -54,48 +54,54 @@ test('refuse demo, missing calibration, misaligned times and stale M15 data', ()
   assert.throws(() => evaluateClosed(feed, closeMs), /Missing M15/);
 });
 
-test('a BUY ignores earlier bars, arms Breakeven at TP1, and settles at TP2 or Breakeven', () => {
+test('a BUY ignores earlier bars, arms Breakeven at +45p (not +30p), and settles at TP2 or Breakeven', () => {
   const feed = snapshot(1);
   const { active } = evaluateClosed(feed, closeMs);
   feed.basisOffsetUsd = 100;
-  // entry=2329.5, offset=12.75 => raw entry=2316.75, TP1=2319.75, TP2=2322.75, SL=2310.75
+  // entry=2329.5, offset=12.75 => raw entry=2316.75, TP1(+30p)=2319.75, BE(+45p)=2321.25, TP2(+60p)=2322.75, SL=2310.75
   const earlier = rawBar(-1, 2200, 2400);
   const inside = rawBar(0, 2310.76, 2319.74);
   assert.equal(settle({ ...active }, [earlier, inside]), null);
 
-  // Touching TP1 arms breakeven (stays open), then pulling back to entry closes as Breakeven (0p)
-  const tp1Bar = rawBar(1, 2316, 2319.75);
+  // Reaching +30p (TP1) alone does NOT prematurely arm Breakeven
+  const tp1OnlyBar = rawBar(1, 2316, 2320.0);
+  const notYetBe = { ...active };
+  assert.equal(settle(notYetBe, [earlier, inside, tp1OnlyBar]), null);
+  assert.equal(Boolean(notYetBe.breakevenArmed), false);
+
+  // Reaching +45p arms Breakeven (stays open), then pulling back to entry closes as Breakeven (0p)
+  const beTriggerBar = rawBar(1, 2316, 2321.25);
   const beCopy = { ...active };
-  assert.equal(settle(beCopy, [earlier, inside, tp1Bar]), null);
+  assert.equal(settle(beCopy, [earlier, inside, beTriggerBar]), null);
   assert.equal(beCopy.breakevenArmed, true);
   const pullbackToEntry = rawBar(2, 2316.75, 2319);
   assert.deepEqual(settle(beCopy, [pullbackToEntry]), {
     ...beCopy, outcome: 'Breakeven', pips: 0, closedAtMs: closeMs + 3 * minute,
   });
 
-  // Continuing from TP1 to TP2 settles as TP2 Hit (+60p)
+  // Continuing from +45p to TP2 settles as TP2 Hit (+60p)
   const tp2Bar = rawBar(2, 2318, 2322.75);
   const sl = rawBar(3, 2310.75, 2316);
   const tpCopy = { ...active };
-  assert.deepEqual(settle(tpCopy, [sl, earlier, inside, tp1Bar, tp2Bar]), {
+  assert.deepEqual(settle(tpCopy, [sl, earlier, inside, beTriggerBar, tp2Bar]), {
     ...tpCopy, breakevenArmed: true, breakevenArmedAtMs: closeMs + 2 * minute, outcome: 'TP2 Hit', pips: 60, closedAtMs: closeMs + 3 * minute,
   });
   assert.equal(settle({ ...active }, [sl]).pips, -60);
 });
 
-test('SELL uses inverted levels and a negative basis, arming BE at TP1 and settling at TP2 or SL', () => {
+test('SELL uses inverted levels and a negative basis, arming BE at +45p and settling at TP2 or SL', () => {
   const { active } = evaluateClosed(snapshot(-1, -5), closeMs);
   assert.equal(active.direction, 'SELL');
   assert.equal(active.entryPrice, 2270.5);
-  // basis=-5 => raw entry=2275.5, TP1=2272.5, TP2=2269.5, SL=2281.5
+  // basis=-5 => raw entry=2275.5, BE(+45p)=2271.0, TP2(+60p)=2269.5, SL=2281.5
   const stop = rawBar(0, 2275, 2281.5);
-  const tp1 = rawBar(1, 2272.5, 2275);
+  const beTrigger = rawBar(1, 2271.0, 2275);
   const tp2 = rawBar(2, 2269.5, 2273);
-  assert.deepEqual(settle({ ...active }, [stop, tp1]), {
+  assert.deepEqual(settle({ ...active }, [stop, beTrigger]), {
     ...active, outcome: 'Stop Loss', pips: -60, closedAtMs: closeMs + minute,
   });
   const sCopy = { ...active };
-  assert.equal(settle(sCopy, [tp1]), null);
+  assert.equal(settle(sCopy, [beTrigger]), null);
   assert.equal(sCopy.breakevenArmed, true);
   assert.deepEqual(settle(sCopy, [tp2]), {
     ...sCopy, outcome: 'TP2 Hit', pips: 60, closedAtMs: closeMs + 3 * minute,

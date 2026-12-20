@@ -95,12 +95,13 @@ export function evaluateClosed(
 /**
  * The caller supplies gap-checked, fully closed, unadjusted one-minute candles.
  * Risk management rule:
- * - Before TP1 is touched: TP2 closes as 'TP2 Hit' (+tp2Pips); SL closes as 'Stop Loss' (-slPips);
- *   touching TP1 arms Breakeven (SL moves to entryPrice starting on the next 1m bar).
+ * - Before BE trigger (+45p default) is touched: TP2 closes as 'TP2 Hit' (+tp2Pips); SL closes as 'Stop Loss' (-slPips);
+ *   touching beTriggerPrice arms Breakeven (SL moves to entryPrice starting on the next 1m bar).
  * - After Breakeven is armed: TP2 closes as 'TP2 Hit' (+tp2Pips); returning to entryPrice closes as 'Breakeven' (0 pips).
  */
 export function settle(signal: LiveSignal, bars: Candle[]): SignalRecord | 'ambiguous' | null {
   const { levels, basisOffsetUsd, direction } = signal;
+  const beTriggerPrice = levels.beTriggerPrice ?? levels.tp1Price;
   let armed = Boolean(signal.breakevenArmed);
 
   for (const bar of [...bars].sort((a, b) => a.time - b.time)) {
@@ -112,12 +113,12 @@ export function settle(signal: LiveSignal, bars: Candle[]): SignalRecord | 'ambi
     const hitTp2 = direction === 'BUY' ? high >= levels.tp2Price : low <= levels.tp2Price;
 
     if (!armed) {
-      const hitTp1 = direction === 'BUY' ? high >= levels.tp1Price : low <= levels.tp1Price;
+      const hitBeTrigger = direction === 'BUY' ? high >= beTriggerPrice : low <= beTriggerPrice;
       const hitSl = direction === 'BUY' ? low <= levels.slPrice : high >= levels.slPrice;
       // If the first hit was in a candle which straddles publication, its
       // high/low may predate the signal. Never count that as a win or loss.
-      if ((hitTp1 || hitTp2 || hitSl) && predatesPublish) return 'ambiguous';
-      if ((hitTp1 || hitTp2) && hitSl) return 'ambiguous';
+      if ((hitBeTrigger || hitTp2 || hitSl) && predatesPublish) return 'ambiguous';
+      if ((hitBeTrigger || hitTp2) && hitSl) return 'ambiguous';
       if (hitTp2) {
         signal.breakevenArmed = true;
         signal.breakevenArmedAtMs = signal.breakevenArmedAtMs ?? bar.time + 60_000;
@@ -136,7 +137,7 @@ export function settle(signal: LiveSignal, bars: Candle[]): SignalRecord | 'ambi
           pips: -levels.slPips,
         };
       }
-      if (hitTp1) {
+      if (hitBeTrigger) {
         armed = true;
         signal.breakevenArmed = true;
         signal.breakevenArmedAtMs = bar.time + 60_000;

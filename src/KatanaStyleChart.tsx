@@ -62,6 +62,7 @@ export interface KatanaChartProps {
     slPrice: number;
     tp1Price: number;
     tp2Price: number;
+    beTriggerPrice?: number;
     breakevenArmed?: boolean;
   } | null;
 }
@@ -374,10 +375,10 @@ export const KatanaStyleChart: React.FC<KatanaChartProps> = ({
           title: slLabel,
         },
         {
-          price: activeTrade.tp1Price,
-          color: '#10B981',
+          price: activeTrade.beTriggerPrice ?? activeTrade.tp1Price,
+          color: '#F59E0B',
           lineStyle: LineStyle.Dotted,
-          title: activeTrade.breakevenArmed ? 'TP1 ✓' : 'TP1 (BE)',
+          title: activeTrade.breakevenArmed ? 'BE ✓' : 'BE (+45p)',
         },
         {
           price: activeTrade.tp2Price,

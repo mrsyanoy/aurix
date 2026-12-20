@@ -204,6 +204,8 @@ export interface TradeLevels {
   tp2Pips: number;
   tp3Price: number;
   tp3Pips: number;
+  beTriggerPrice?: number;
+  beTriggerPips?: number;
   usdPerPip: number;
 }
 
@@ -258,6 +260,8 @@ export interface EngineConfig {
   tp1Pips: number; // Fixed 30
   tp2Pips: number; // Fixed 60
   tp3Pips: number; // Fixed 100
+  /** Pips in profit required before moving SL to Breakeven (entryPrice). Default 45. */
+  beTriggerPips?: number;
 }
 
 export interface FeedSnapshot {
@@ -292,6 +296,7 @@ export const DEFAULT_CONFIG: EngineConfig = {
   tp1Pips: 30,
   tp2Pips: 60,
   tp3Pips: 100,
+  beTriggerPips: 45,
 };
 
 /** Live configuration: XAU Master Confluence zones, structure and signals. Rollback = use DEFAULT_CONFIG. */
@@ -1380,6 +1385,7 @@ export function computeTradeLevels(
     Math.round((Math.abs(entryPrice - slPrice) / config.usdPerPip) * 10) / 10
   );
 
+  const bePips = config.beTriggerPips ?? 45;
   return {
     direction,
     isPreview,
@@ -1393,6 +1399,8 @@ export function computeTradeLevels(
     tp2Pips: config.tp2Pips,
     tp3Price: roundPrice(entryPrice + mult * config.tp3Pips * config.usdPerPip),
     tp3Pips: config.tp3Pips,
+    beTriggerPrice: roundPrice(entryPrice + mult * bePips * config.usdPerPip),
+    beTriggerPips: bePips,
     usdPerPip: config.usdPerPip,
   };
 }

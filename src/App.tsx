@@ -3887,8 +3887,8 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
           ) : ['history', 'performance', 'leaderboard'].includes(activeTab) && (
             <div className="text-sm leading-relaxed text-slate-300">
               {lang === 'en'
-                ? 'Closed signals only. Touching TP1 moves SL to Breakeven (0p); outcomes settle at TP2, Breakeven, or SL. Open signals and uncertain outcomes are excluded.'
-                : 'Rekod hanya dikira selepas tutup di TP2 (+60p/+70p), Breakeven (SL dialih ke entry selepas TP1), atau SL. Isyarat terbuka dan keputusan tidak pasti dikecualikan.'}
+                ? 'Closed signals only. Moving +45 pips shifts SL to Breakeven (0p); outcomes settle at TP2 (+60p/+70p), Breakeven, or SL. Open signals and uncertain outcomes are excluded.'
+                : 'Rekod hanya dikira selepas tutup di TP2 (+60p/+70p), Breakeven (SL dialih ke entry selepas +45 pip), atau SL. Isyarat terbuka dan keputusan tidak pasti dikecualikan.'}
               {book!.feed.ambiguous > 0 && <span className="ml-2 text-amber-300">{lang === 'en' ? 'Uncertain' : 'Tidak pasti'} · {book!.feed.ambiguous}</span>}
             </div>
           )}
@@ -4375,6 +4375,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                       slPrice: active.levels.slPrice,
                       tp1Price: active.levels.tp1Price,
                       tp2Price: active.levels.tp2Price,
+                      beTriggerPrice: active.levels.beTriggerPrice,
                       breakevenArmed: active.breakevenArmed,
                     }
                   : null
@@ -4659,7 +4660,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
 
                 <div className="rounded-lg p-2.5 bg-[#00E676]/10 border border-[#00E676]/35">
                   <div className="flex items-center justify-between text-[10px] text-[#00E676] font-semibold">
-                    <span>{active?.breakevenArmed ? 'TP1 ✓ BE' : 'TP1 · BE'}</span>
+                    <span>{active?.breakevenArmed ? 'TP1 · BE ✓' : `TP1 (BE @ +${tradeLevels.beTriggerPips ?? 45}p)`}</span>
                     <span className="font-mono">+{tradeLevels.tp1Pips} pip</span>
                   </div>
                   <div className="font-mono text-sm font-bold text-white mt-1">

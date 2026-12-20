@@ -127,9 +127,9 @@ test('health confirms an initialized, fresh feed without revealing signal or acc
 test('tick persists Breakeven arming across minutes and settles pullback at 0 pips', async () => {
   const db = makeDB();
   await tick(db, closeMs, market, undefined, DEFAULT_CONFIG);
-  // Minute 1: touch TP1 (2332.5 -> raw 2319.75) without touching TP2 (2335.5 -> raw 2322.75)
-  const tp1Only = { ...market, bars: async (_tf, period, until, n) => Array.from({ length: n }, (_, i) => ({ time: until - (n - i) * period, high: 2320.5, low: 2317 })) };
-  await tick(db, closeMs + minute, tp1Only, undefined, DEFAULT_CONFIG);
+  // Minute 1: touch BE trigger (+45p = 2334.0 -> raw 2321.25) without touching TP2 (2335.5 -> raw 2322.75)
+  const beTriggerOnly = { ...market, bars: async (_tf, period, until, n) => Array.from({ length: n }, (_, i) => ({ time: until - (n - i) * period, high: 2321.5, low: 2317 })) };
+  await tick(db, closeMs + minute, beTriggerOnly, undefined, DEFAULT_CONFIG);
   const mid = await readFeed(db);
   assert.ok(mid.feed.active);
   assert.equal(mid.feed.active.breakevenArmed, true);
