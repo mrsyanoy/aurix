@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { tick, readFeed } from '../worker/book.ts';
+import { d1KvGet, d1KvPut } from '../worker/d1kv.ts';
 import { DEFAULT_CONFIG } from '../src/engine.ts';
 import { bars } from '../worker/market.ts';
 import worker from '../worker/index.js';
@@ -217,6 +218,15 @@ test('circuit breaker pauses entries after 2 consecutive Stop Losses until next 
   assert.equal(state.feed.consecutiveLosses, 0);
   assert.equal(state.feed.cooldownUntilMs, 0);
   assert.ok(state.feed.active);
+});
+
+test('d1KvGet and d1KvPut persist and overwrite keys in D1 without touching KV', async () => {
+  const db = makeDB();
+  assert.equal(await d1KvGet(db, 'asset:NAS100:state'), null);
+  await d1KvPut(db, 'asset:NAS100:state', JSON.stringify({ v: 1 }));
+  assert.equal(await d1KvGet(db, 'asset:NAS100:state'), JSON.stringify({ v: 1 }));
+  await d1KvPut(db, 'asset:NAS100:state', JSON.stringify({ v: 2 }));
+  assert.equal(await d1KvGet(db, 'asset:NAS100:state'), JSON.stringify({ v: 2 }));
 });
 
 test('tick defaults to XAU_MASTER_CONFIG and keeps legacy non-CHoCH fixtures in WAIT', async () => {

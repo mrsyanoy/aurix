@@ -16,6 +16,7 @@ import { NAS100_CONFIG, type EngineControlState, type SignalFeed } from '../src/
 import type { VetoCheck } from './book.ts';
 import { evaluateClosed, settle, type LiveSignal } from './strategy.ts';
 import { resolveStructures, resolveZones } from '../src/xauMaster.ts';
+import { d1KvGet, d1KvPut } from './d1kv.ts';
 
 const MINUTE_MS = 60_000;
 const M15_MS = TF_DURATION_MS.M15;
@@ -185,14 +186,38 @@ const waitingNas = (ai: AIEngineResult, closedMarket: boolean, customReason?: st
       : 'Menunggu pengesahan baharu selepas penutupan M15.',
 });
 
+async function readNasKey(kv: KVNamespace, db: D1Database | undefined, key: string): Promise<string | null> {
+  if (db) {
+    const fromD1 = await d1KvGet(db, key).catch(() => null);
+    if (fromD1 !== null) return fromD1;
+    // One-time transparent migration from legacy KV storage
+    const fromKv = await kv.get(key).catch(() => null);
+    if (fromKv !== null) {
+      await d1KvPut(db, key, fromKv).catch(() => {});
+      return fromKv;
+    }
+    return null;
+  }
+  return kv.get(key);
+}
+
+async function writeNasKey(kv: KVNamespace, db: D1Database | undefined, key: string, value: string): Promise<void> {
+  if (db) {
+    await d1KvPut(db, key, value);
+    return;
+  }
+  await kv.put(key, value);
+}
+
 export async function tickNasdaq(
   kv: KVNamespace,
   now: number,
   vetoCheck?: VetoCheck,
   engineControl?: Pick<EngineControlState, 'paused' | 'reason'>,
+  db?: D1Database,
 ): Promise<SignalFeed | null> {
   const end = now - (now % MINUTE_MS);
-  const prevRaw = await kv.get(NAS_STATE_KEY);
+  const prevRaw = await readNasKey(kv, db, NAS_STATE_KEY);
   const prev: SignalFeed | null = prevRaw ? JSON.parse(prevRaw) : null;
   if (prev && end <= prev.updatedAtMs) return prev;
 
@@ -324,30 +349,30 @@ export async function tickNasdaq(
   };
 
   if (closedRecord) {
-    const histRaw = await kv.get(NAS_HISTORY_KEY);
+    const histRaw = await readNasKey(kv, db, NAS_HISTORY_KEY);
     const hist: SignalRecord[] = histRaw ? JSON.parse(histRaw) : [];
     const nextHist = [closedRecord, ...hist.filter((r) => r.id !== closedRecord!.id)].slice(0, 200);
     feed.historyVersion = nextHist.length;
-    await kv.put(NAS_HISTORY_KEY, JSON.stringify(nextHist));
+    await writeNasKey(kv, db, NAS_HISTORY_KEY, JSON.stringify(nextHist));
   }
 
-  await kv.put(NAS_STATE_KEY, JSON.stringify(feed));
+  await writeNasKey(kv, db, NAS_STATE_KEY, JSON.stringify(feed));
   return feed;
 }
 
-export async function readNasdaqFeed(kv: KVNamespace, knownVersion: unknown, knownSnapshot: unknown, now: number) {
-  let raw = await kv.get(NAS_STATE_KEY);
+export async function readNasdaqFeed(kv: KVNamespace, knownVersion: unknown, knownSnapshot: unknown, now: number, db?: D1Database) {
+  let raw = await readNasKey(kv, db, NAS_STATE_KEY);
   if (!raw) {
     // Lazy initial populate on first request before cron runs
-    await tickNasdaq(kv, now);
-    raw = await kv.get(NAS_STATE_KEY);
+    await tickNasdaq(kv, now, undefined, undefined, db);
+    raw = await readNasKey(kv, db, NAS_STATE_KEY);
   }
   if (!raw) return null;
   const feed: SignalFeed = JSON.parse(raw);
   const version = Number.isSafeInteger(knownVersion) ? Number(knownVersion) : -1;
   let history: SignalRecord[] | undefined;
   if (feed.historyVersion !== version) {
-    const histRaw = await kv.get(NAS_HISTORY_KEY);
+    const histRaw = await readNasKey(kv, db, NAS_HISTORY_KEY);
     history = histRaw ? JSON.parse(histRaw) : [];
   }
   return {
@@ -356,9 +381,9 @@ export async function readNasdaqFeed(kv: KVNamespace, knownVersion: unknown, kno
   };
 }
 
-export async function isNasdaqReady(kv: KVNamespace, now: number): Promise<boolean> {
+export async function isNasdaqReady(kv: KVNamespace, now: number, db?: D1Database): Promise<boolean> {
   try {
-    const raw = await kv.get(NAS_STATE_KEY);
+    const raw = await readNasKey(kv, db, NAS_STATE_KEY);
     if (!raw) return false;
     const feed: SignalFeed = JSON.parse(raw);
     return Number.isFinite(feed.updatedAtMs) && now >= feed.updatedAtMs && now - feed.updatedAtMs <= 180_000;

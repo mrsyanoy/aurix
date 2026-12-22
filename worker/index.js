@@ -6,6 +6,7 @@
 //   - ALLOWED_ORIGIN (defaults to "*")
 
 import { readFeed, tick } from './book.ts';
+import { d1KvGet, d1KvPut } from './d1kv.ts';
 import { isNasdaqReady, readNasdaqFeed, tickNasdaq } from './nasdaq.ts';
 import { economicCalendar } from './news.ts';
 import { evaluateAgentCouncil } from '../src/council.ts';
@@ -210,6 +211,22 @@ function computeXauM5Sniper(snapshot, now) {
   return evaluateM5AreaSignal(closedM5, closedH1);
 }
 
+async function getPushMeta(env, key) {
+  if (env.SIGNALS) {
+    const v = await d1KvGet(env.SIGNALS, key).catch(() => null);
+    if (v !== null) return v;
+  }
+  return env.ACCESS_KEYS ? env.ACCESS_KEYS.get(key).catch(() => null) : null;
+}
+
+async function setPushMeta(env, key, value) {
+  if (env.SIGNALS) {
+    await d1KvPut(env.SIGNALS, key, value);
+    return;
+  }
+  if (env.ACCESS_KEYS) await env.ACCESS_KEYS.put(key, value);
+}
+
 async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = [], engineControl = { paused: false }) {
   const pub = String(env.VAPID_PUBLIC_KEY || '').trim();
   const priv = String(env.VAPID_PRIVATE_KEY || '').trim();
@@ -222,9 +239,9 @@ async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = [], e
       ? evaluateAgentCouncil({ snapshot: xauFeed.snapshot, ai: xauFeed.ai, newsEvents, nowMs: now, asset: 'XAUUSD' })
       : null;
     if (!xauCouncil || xauCouncil.decision !== 'VETO') {
-      const lastId = await env.ACCESS_KEYS.get(PUSH_LAST_XAU_KEY);
+      const lastId = await getPushMeta(env, PUSH_LAST_XAU_KEY);
       if (lastId !== xauFeed.active.id) {
-        await env.ACCESS_KEYS.put(PUSH_LAST_XAU_KEY, xauFeed.active.id);
+        await setPushMeta(env, PUSH_LAST_XAU_KEY, xauFeed.active.id);
         signalPayloads.push(buildSignalPushPayload('GOLD', xauFeed.active));
       }
     }
@@ -234,9 +251,9 @@ async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = [], e
     const m5Res = computeXauM5Sniper(xauFeed.snapshot, now);
     const sig = m5Res?.latestQualifiedSignal;
     if (sig && m5Res.lastBarTime === sig.time && now - (sig.time + TF_DURATION_MS.M5) <= 10 * 60_000) {
-      const lastM5Id = await env.ACCESS_KEYS.get(PUSH_LAST_XAU_M5_KEY);
+      const lastM5Id = await getPushMeta(env, PUSH_LAST_XAU_M5_KEY);
       if (lastM5Id !== sig.id) {
-        await env.ACCESS_KEYS.put(PUSH_LAST_XAU_M5_KEY, sig.id);
+        await setPushMeta(env, PUSH_LAST_XAU_M5_KEY, sig.id);
         signalPayloads.push(buildM5SniperPushPayload(sig));
       }
     }
@@ -246,13 +263,18 @@ async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = [], e
       ? evaluateAgentCouncil({ snapshot: nasFeed.snapshot, ai: nasFeed.ai, newsEvents, nowMs: now, asset: 'NAS100' })
       : null;
     if (!nasCouncil || nasCouncil.decision !== 'VETO') {
-      const lastId = await env.ACCESS_KEYS.get(PUSH_LAST_NAS_KEY);
+      const lastId = await getPushMeta(env, PUSH_LAST_NAS_KEY);
       if (lastId !== nasFeed.active.id) {
-        await env.ACCESS_KEYS.put(PUSH_LAST_NAS_KEY, nasFeed.active.id);
+        await setPushMeta(env, PUSH_LAST_NAS_KEY, nasFeed.active.id);
         signalPayloads.push(buildSignalPushPayload('NAS100', nasFeed.active));
       }
     }
   }
+
+  // Throttle KV.list() to stay well below Cloudflare KV's 1,000 lists/day free tier:
+  // list immediately whenever a live signal fires, or once every 5 minutes (~288/day) for custom price alerts.
+  const checkPriceAlertsNow = Math.floor(now / 60_000) % 5 === 0;
+  if (signalPayloads.length === 0 && !checkPriceAlertsNow) return;
 
   const xauPrice = Number(xauFeed?.snapshot?.lastPrice);
   const nasPrice = Number(nasFeed?.snapshot?.lastPrice);
@@ -338,7 +360,7 @@ export default {
     await tick(env.SIGNALS, now, undefined, makeVetoCheck('XAUUSD'), undefined, control);
     let nasFeed = null;
     if (env.ACCESS_KEYS) {
-      nasFeed = await tickNasdaq(env.ACCESS_KEYS, now, makeVetoCheck('NAS100'), control).catch((err) => {
+      nasFeed = await tickNasdaq(env.ACCESS_KEYS, now, makeVetoCheck('NAS100'), control, env.SIGNALS).catch((err) => {
         console.error('NAS100 tick error:', err instanceof Error ? err.message : String(err));
         return null;
       });
@@ -376,7 +398,7 @@ export default {
           .first().catch(() => null);
         lastUpdate = row?.updated;
       }
-      const nas100Ready = env.ACCESS_KEYS ? await isNasdaqReady(env.ACCESS_KEYS, now) : false;
+      const nas100Ready = env.ACCESS_KEYS ? await isNasdaqReady(env.ACCESS_KEYS, now, env.SIGNALS) : false;
       const control = await readEngineControl(env);
       const xauMarket = getXauMarketStatus(now);
       return jsonResp(
@@ -435,7 +457,7 @@ export default {
       const asset = String(body.asset || 'XAUUSD').toUpperCase();
       const result =
         asset === 'NAS100'
-          ? await readNasdaqFeed(env.ACCESS_KEYS, body.historyVersion, body.snapshotMs, now)
+          ? await readNasdaqFeed(env.ACCESS_KEYS, body.historyVersion, body.snapshotMs, now, env.SIGNALS)
           : env.SIGNALS && (await readFeed(env.SIGNALS, body.historyVersion, body.snapshotMs));
       if (!result) return jsonResp({ok:false, error:'Menunggu data pelayan.'}, 503, request, env);
       const news = await economicCalendar(env, now);
