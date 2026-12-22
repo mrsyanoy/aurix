@@ -1,7 +1,7 @@
 import { evaluateClosed, settle, type LiveSignal } from './strategy.ts';
 import {
   TF_DURATION_MS,
-  XAU_MASTER_CONFIG,
+  THIRD_EYE_M5_CONFIG,
   computeMTFTrends,
   evaluateM15Confluence,
   getNextKillzoneStartMs,
@@ -39,11 +39,12 @@ function formatMytClock(utcMs: number): string {
 // Cron is the only writer. A missed run may settle an already issued signal,
 // but cannot manufacture trades or wins for an earlier, unpublished setup.
 export async function advance(prev: SignalFeed | null, now: number,
-  market = liveMarket, vetoCheck?: VetoCheck, config: EngineConfig = XAU_MASTER_CONFIG,
+  market = liveMarket, vetoCheck?: VetoCheck, config: EngineConfig = THIRD_EYE_M5_CONFIG,
   engineControl?: Pick<EngineControlState, 'paused' | 'reason'>): Promise<Change | null> {
   const end = now - now % minute;
   if (prev && end <= prev.updatedAtMs) return null;
-  const boundary = end - end % m15;
+  const evalStep = config.zoneEngine === 'thirdEyeM5' ? TF_DURATION_MS.M5 : m15;
+  const boundary = end - end % evalStep;
   const marketStatus = getXauMarketStatus(now);
   const pausedByAdmin = Boolean(engineControl?.paused);
   const halted = pausedByAdmin || !marketStatus.isOpen;
@@ -156,7 +157,7 @@ export async function advance(prev: SignalFeed | null, now: number,
 
 // D1 batches are atomic. Guard all writes by the same previous revision so
 // two concurrent cron runs cannot overwrite one another or double-count a win.
-export async function tick(db: D1Database, now: number, market?: Parameters<typeof advance>[2], vetoCheck?: VetoCheck, config: EngineConfig = XAU_MASTER_CONFIG, engineControl?: Pick<EngineControlState, 'paused' | 'reason'>) {
+export async function tick(db: D1Database, now: number, market?: Parameters<typeof advance>[2], vetoCheck?: VetoCheck, config: EngineConfig = THIRD_EYE_M5_CONFIG, engineControl?: Pick<EngineControlState, 'paused' | 'reason'>) {
   const row = await db.prepare('SELECT revision,payload FROM signal_state WHERE id=1')
     .first<{revision: number, payload: string | null}>();
   if (!row) throw new Error('Apply worker/schema.sql first');

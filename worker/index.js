@@ -186,7 +186,7 @@ function buildSignalPushPayload(assetLabel, active) {
   const zRange = `${active.zoneLow.toFixed(2)} - ${active.zoneHigh.toFixed(2)}`;
   return {
     title: `${assetLabel} ${active.direction} NOW [${grade}]`,
-    body: `ZONE: ${zRange}\nSL: ${active.levels.slPrice.toFixed(2)}\nTP: ${active.levels.tp2Price.toFixed(2)}\n${active.zoneLabel} (M15 Reject)`,
+    body: `ENTRY: ${active.entryPrice.toFixed(2)} | ZONE: ${zRange}\nSL: ${active.levels.slPrice.toFixed(2)} (${active.levels.slPips}p)\nTP1 (BE): ${active.levels.tp1Price.toFixed(2)}\nTP2: ${active.levels.tp2Price.toFixed(2)}\n${active.zoneLabel} · Third Eye Retest`,
     url: './',
     tag: `aurix-${assetLabel.toLowerCase()}-signal`,
   };
@@ -243,18 +243,6 @@ async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = [], e
       if (lastId !== xauFeed.active.id) {
         await setPushMeta(env, PUSH_LAST_XAU_KEY, xauFeed.active.id);
         signalPayloads.push(buildSignalPushPayload('GOLD', xauFeed.active));
-      }
-    }
-  }
-  // M5 Area Signal (Third Eye OB Retest) Sniper Alert — Killzone + HTF-aligned + ADX >= 20
-  if (!engineControl?.paused && isXauMarketOpen(now) && getKillzoneStatus(now).activeWindow && xauFeed?.snapshot) {
-    const m5Res = computeXauM5Sniper(xauFeed.snapshot, now);
-    const sig = m5Res?.latestQualifiedSignal;
-    if (sig && m5Res.lastBarTime === sig.time && now - (sig.time + TF_DURATION_MS.M5) <= 10 * 60_000) {
-      const lastM5Id = await getPushMeta(env, PUSH_LAST_XAU_M5_KEY);
-      if (lastM5Id !== sig.id) {
-        await setPushMeta(env, PUSH_LAST_XAU_M5_KEY, sig.id);
-        signalPayloads.push(buildM5SniperPushPayload(sig));
       }
     }
   }

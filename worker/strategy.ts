@@ -21,6 +21,7 @@ import {
   resolveZones,
   usesXauMaster,
 } from '../src/xauMaster.ts';
+import { applyThirdEyeM5Decision, evaluateM5AreaSignal } from '../src/m5AreaSignal.ts';
 
 export type LiveSignal = Omit<SignalRecord, 'outcome' | 'pips' | 'closedAtMs'> & {
   levels: TradeLevels;
@@ -43,8 +44,10 @@ export function evaluateClosed(
   if (snapshot.isDemo || !Number.isFinite(snapshot.basisOffsetUsd)) {
     throw new Error('A calibrated live snapshot is required');
   }
-  if (!Number.isSafeInteger(closeMs) || closeMs % TF_DURATION_MS.M15 !== 0) {
-    throw new Error('Invalid M15 close time');
+  const isThirdEyeM5 = config.zoneEngine === 'thirdEyeM5';
+  const stepMs = isThirdEyeM5 ? TF_DURATION_MS.M5 : TF_DURATION_MS.M15;
+  if (!Number.isSafeInteger(closeMs) || closeMs % stepMs !== 0) {
+    throw new Error(isThirdEyeM5 ? 'Invalid M5 close time' : 'Invalid M15 close time');
   }
 
   // Binance timestamps are candle opens. Higher timeframes can still be forming.
@@ -52,6 +55,62 @@ export function evaluateClosed(
   for (const tf of Object.keys(TF_DURATION_MS) as TrendTimeframe[]) {
     closed[tf] = snapshot.candlesByTf[tf].filter(bar => bar.time + TF_DURATION_MS[tf] <= closeMs);
   }
+
+  if (isThirdEyeM5) {
+    const lastM5 = closed.M5[closed.M5.length - 1];
+    if (!lastM5 || lastM5.time + TF_DURATION_MS.M5 !== closeMs || !Number.isFinite(lastM5.close)) {
+      throw new Error('Missing M5 candle for the requested close');
+    }
+    const m5Res = evaluateM5AreaSignal(closed.M5, closed.H1, { usdPerPip: config.usdPerPip });
+    const zones = resolveZones(closed, lastM5.close, config);
+    const structures = resolveStructures(closed, config);
+    const baseAi = evaluateM15Confluence(
+      closed, zones, structures, computeMTFTrends(closed), config, closeMs,
+    );
+    const { ai, signal: m5Sig } = applyThirdEyeM5Decision(baseAi, m5Res, lastM5.time);
+    ai.m15CloseTime = closeMs;
+    ai.m15ClosePrice = lastM5.close;
+    if (ai.status === 'WAIT' || !m5Sig) return { ai, active: null };
+
+    const riskUsd = Math.abs(m5Sig.entry - m5Sig.sl);
+    const mult = m5Sig.direction === 'BUY' ? 1 : -1;
+    const levels: TradeLevels = {
+      direction: m5Sig.direction,
+      isPreview: false,
+      entryPrice: m5Sig.entry,
+      slPrice: m5Sig.sl,
+      slPips: m5Sig.slPips,
+      lotScale: ai.volatility?.lotScale ?? 1,
+      tp1Price: m5Sig.tp1,
+      tp1Pips: m5Sig.slPips,
+      tp2Price: m5Sig.tp2,
+      tp2Pips: Math.round(m5Sig.slPips * 2 * 10) / 10,
+      tp3Price: roundPrice(m5Sig.entry + mult * 3 * riskUsd),
+      tp3Pips: Math.round(m5Sig.slPips * 3 * 10) / 10,
+      beTriggerPrice: m5Sig.tp1,
+      beTriggerPips: m5Sig.slPips,
+      usdPerPip: config.usdPerPip,
+    };
+    const { activeWindow } = getKillzoneStatus(closeMs);
+    return {
+      ai,
+      active: {
+        id: `LIVE-${closeMs}`,
+        timestampMs: closeMs,
+        direction: m5Sig.direction,
+        entryPrice: levels.entryPrice,
+        levels,
+        basisOffsetUsd: snapshot.basisOffsetUsd,
+        zoneLabel: m5Sig.direction === 'BUY' ? 'RBS' : 'SBR',
+        zoneLow: m5Sig.zoneBottom,
+        zoneHigh: m5Sig.zoneTop,
+        structureLabel: 'BOS',
+        confluenceScore: ai.confluenceScore,
+        session: activeWindow ? sessions[activeWindow.id] : 'Off-Session',
+      },
+    };
+  }
+
   const last = closed.M15[closed.M15.length - 1];
   if (!last || last.time + TF_DURATION_MS.M15 !== closeMs || !Number.isFinite(last.close)) {
     throw new Error('Missing M15 candle for the requested close');

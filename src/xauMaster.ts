@@ -11,6 +11,7 @@ import {
   type StructureEvent,
   type TrendTimeframe,
 } from './engine.ts';
+import { evaluateM5AreaSignal, m5AreaZonesToPriceZones } from './m5AreaSignal.ts';
 
 /**
  * XAU Master Confluence — port of the Pine v6 indicator
@@ -512,8 +513,13 @@ export function usesXauMaster(config: Pick<EngineConfig, 'zoneEngine'>): boolean
 
 type CandlesByTf = Record<TrendTimeframe, Candle[]>;
 
-/** Single entry point for the zone list: legacy SNR or XAU Master Target Signal zones. */
+/** Single entry point for the zone list: Third Eye M5, XAU Master Target Signal, or legacy SNR zones. */
 export function resolveZones(candlesByTf: CandlesByTf, price: number, config: EngineConfig): PriceZone[] {
+  if (config.zoneEngine === 'thirdEyeM5') {
+    const m5Zones = m5AreaZonesToPriceZones(evaluateM5AreaSignal(candlesByTf.M5, candlesByTf.H1));
+    if (m5Zones.length > 0) return m5Zones;
+    return evaluateXauMaster(candlesByTf.M15, candlesByTf.H1).zones;
+  }
   if (usesXauMaster(config)) {
     return evaluateXauMaster(candlesByTf.M15, candlesByTf.H1).zones;
   }

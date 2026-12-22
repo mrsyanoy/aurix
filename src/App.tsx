@@ -79,7 +79,7 @@ import type {
   IPriceFeedProvider,
 } from './engine';
 import {
-  XAU_MASTER_CONFIG,
+  THIRD_EYE_M5_CONFIG,
   KILLZONE_DEFINITIONS,
   MYT_OFFSET_MS,
   toMytDate,
@@ -2246,11 +2246,11 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
   const [quote, setSnapshot] = useState<FeedSnapshot>(() => book?.feed.snapshot ?? demoFeedRef.current!.getSnapshot());
   const snapshot = book && quote.candlesByTf !== book.feed.snapshot.candlesByTf ? book.feed.snapshot : quote;
   const [demoConfig, setConfig] = useState<EngineConfig>(() => ({
-    ...XAU_MASTER_CONFIG,
+    ...THIRD_EYE_M5_CONFIG,
     brokerOffsetUsd: Number(safeStorageGet('xau_cd_broker_offset', '0')) || 0,
   }));
-  const config = live ? (asset === 'NAS100' ? NAS100_CONFIG : XAU_MASTER_CONFIG) : demoConfig;
-  const [timeframe, setTimeframe] = useState<ChartTimeframe>('M15');
+  const config = live ? (asset === 'NAS100' ? NAS100_CONFIG : THIRD_EYE_M5_CONFIG) : demoConfig;
+  const [timeframe, setTimeframe] = useState<ChartTimeframe>('M5');
   const [selectedMtfDetail, setSelectedMtfDetail] = useState<TrendTimeframe | null>(null);
   const [chartViewMode, setChartViewMode] = useState<ChartViewMode>('confluence');
   const [isAutoLive, setIsAutoLive] = useState<boolean>(true);
@@ -2966,7 +2966,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
 
   const handleResetDefaults = useCallback(() => {
     if (feedMode !== 'demo') return;
-    setConfig(XAU_MASTER_CONFIG);
+    setConfig(THIRD_EYE_M5_CONFIG);
     safeStorageSet('xau_cd_broker_offset', '0');
     if (demoFeedRef.current) {
       setSnapshot(demoFeedRef.current.reset());
@@ -4398,7 +4398,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               </div>
             ) : (
               <span className="text-[11px] font-mono text-slate-400">
-                Menunggu retest Area Signal M5 selari H1 (ADX ≥ 20 · Killzone)
+                Menunggu retest Area Signal M5 (Killzone · Auto-Push)
               </span>
             )}
           </section>

@@ -253,8 +253,8 @@ export interface EngineConfig {
   zoneWidthPips: number; // Default 30
   usdPerPip: number; // Default 0.10
   confluenceThreshold: number; // Default 60
-  /** 'legacy' = SNR Klasik zones (default, used by tests). 'xauMaster' = XAU Master Confluence. */
-  zoneEngine?: 'legacy' | 'xauMaster';
+  /** 'legacy' = SNR Klasik zones. 'xauMaster' = XAU Master Confluence. 'thirdEyeM5' = Third Eye M5 OB Retest. */
+  zoneEngine?: 'legacy' | 'xauMaster' | 'thirdEyeM5';
   brokerOffsetUsd: number;
   slPips: number; // Fixed 60
   tp1Pips: number; // Fixed 30
@@ -301,6 +301,9 @@ export const DEFAULT_CONFIG: EngineConfig = {
 
 /** Live configuration: XAU Master Confluence zones, structure and signals. Rollback = use DEFAULT_CONFIG. */
 export const XAU_MASTER_CONFIG: EngineConfig = { ...DEFAULT_CONFIG, zoneEngine: 'xauMaster' };
+
+/** Primary XAUUSD live configuration: Third Eye M5 Area Signal (OB Retest + Rejection, 1:1 BE / 1:2 TP2). */
+export const THIRD_EYE_M5_CONFIG: EngineConfig = { ...DEFAULT_CONFIG, zoneEngine: 'thirdEyeM5' };
 
 export const KILLZONE_DEFINITIONS: Omit<KillzoneWindow, 'isActive'>[] = [
   { id: 'asia' as const, shortTag: 'ASIA' as const, name: 'Asia', startHour: 8, endHour: 11, label: '08:00–11:00 MYT' },

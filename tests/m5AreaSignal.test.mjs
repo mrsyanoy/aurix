@@ -75,16 +75,20 @@ test('M5 Area Signal fires BUY on OB retest+rejection once, with 1:1 TP1 and 1:2
   assert.equal(res.latestQualifiedSignal?.id, sig.id);
 });
 
-test('HTF alignment filter disqualifies counter-trend M5 BUY when H1 is BEARISH', () => {
+test('optional HTF alignment filter disqualifies counter-trend M5 BUY when enabled, default allows it', () => {
   const m5 = makeBullRetestSeries();
   const h1Bear = makeH1Trend('BEAR');
-  const res = evaluateM5AreaSignal(m5, h1Bear);
+  // Default (Pine script behavior): fires regardless of H1 bias
+  const def = evaluateM5AreaSignal(m5, h1Bear);
+  assert.equal(def.htfBias, 'BEARISH');
+  assert.equal(def.signals.length, 1);
+  assert.equal(def.signals[0].qualified, true);
 
-  assert.equal(res.htfBias, 'BEARISH');
-  assert.equal(res.signals.length, 1);
-  assert.equal(res.signals[0].htfAligned, false);
-  assert.equal(res.signals[0].qualified, false);
-  assert.equal(res.latestQualifiedSignal, null);
+  // With requireHtfAlignment: true -> counter-trend BUY is disqualified
+  const strict = evaluateM5AreaSignal(m5, h1Bear, { requireHtfAlignment: true });
+  assert.equal(strict.signals[0].htfAligned, false);
+  assert.equal(strict.signals[0].qualified, false);
+  assert.equal(strict.latestQualifiedSignal, null);
 });
 
 test('non-repainting: appending future M5 candles never alters earlier M5 Area signals', () => {

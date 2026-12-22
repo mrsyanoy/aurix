@@ -229,11 +229,11 @@ test('d1KvGet and d1KvPut persist and overwrite keys in D1 without touching KV',
   assert.equal(await d1KvGet(db, 'asset:NAS100:state'), JSON.stringify({ v: 2 }));
 });
 
-test('tick defaults to XAU_MASTER_CONFIG and keeps legacy non-CHoCH fixtures in WAIT', async () => {
+test('tick defaults to THIRD_EYE_M5_CONFIG and keeps legacy non-retest fixtures in WAIT', async () => {
   const db = makeDB();
   await tick(db, closeMs, market);
   const { feed } = await readFeed(db);
   assert.equal(feed.active, null);
   assert.equal(feed.ai.status, 'WAIT');
-  assert.match(feed.ai.biasSummary, /XAU Master/);
+  assert.match(feed.ai.biasSummary, /Third Eye M5/);
 });

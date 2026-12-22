@@ -1,6 +1,8 @@
 import {
   roundPrice,
+  type AIEngineResult,
   type Candle,
+  type PriceZone,
   type SignalDirection,
 } from './engine.ts';
 import { computeHtfBias, type XauHtfBias } from './xauMaster.ts';
@@ -22,10 +24,10 @@ export interface M5AreaSettings {
 export const DEFAULT_M5_AREA_SETTINGS: M5AreaSettings = {
   pivotLen: 3,
   adxLen: 14,
-  minAdx: 20,
+  minAdx: 0,
   minSlPips: 15,
   usdPerPip: 0.1,
-  requireHtfAlignment: true,
+  requireHtfAlignment: false,
 };
 
 export interface M5AreaZone {
@@ -305,5 +307,97 @@ export function evaluateM5AreaSignal(
     latestSignal,
     latestQualifiedSignal,
     lastBarTime: m5Candles[n - 1].time,
+  };
+}
+
+/** Convert active Third Eye M5 Demand & Supply OB zones into dashboard PriceZone[] items. */
+export function m5AreaZonesToPriceZones(res: M5AreaResult): PriceZone[] {
+  const out: PriceZone[] = [];
+  if (res.supplyZone) {
+    out.push({
+      id: `TE5-SELL-${res.supplyZone.originTime}`,
+      type: 'SBR',
+      side: 'SELL',
+      priceLow: res.supplyZone.bottom,
+      priceHigh: res.supplyZone.top,
+      midpoint: res.supplyZone.midpoint,
+      touches: res.supplyZone.used ? 2 : 1,
+      originTime: res.supplyZone.originTime,
+      source: 'Area Signal',
+      active: !res.supplyZone.used,
+    });
+  }
+  if (res.demandZone) {
+    out.push({
+      id: `TE5-BUY-${res.demandZone.originTime}`,
+      type: 'RBS',
+      side: 'BUY',
+      priceLow: res.demandZone.bottom,
+      priceHigh: res.demandZone.top,
+      midpoint: res.demandZone.midpoint,
+      touches: res.demandZone.used ? 2 : 1,
+      originTime: res.demandZone.originTime,
+      source: 'Area Signal',
+      active: !res.demandZone.used,
+    });
+  }
+  return out;
+}
+
+/** Turn generic confluence AI result into Third Eye M5 OB Retest decision on the closed M5 bar. */
+export function applyThirdEyeM5Decision(
+  ai: AIEngineResult,
+  m5: M5AreaResult,
+  lastBarTime: number,
+): { ai: AIEngineResult; signal: M5AreaSignalEvent | null } {
+  const sig = m5.signals.find((s) => s.time === lastBarTime && s.qualified) ?? null;
+  const blocked = Boolean(ai.volatility?.signalBlocked);
+
+  if (!sig || blocked) {
+    const areas: string[] = [];
+    if (m5.demandZone) areas.push(`BUY ${m5.demandZone.midpoint.toFixed(2)}`);
+    if (m5.supplyZone) areas.push(`SELL ${m5.supplyZone.midpoint.toFixed(2)}`);
+    const structBm = m5.structure === 'BULL' ? 'Naik' : m5.structure === 'BEAR' ? 'Turun' : 'Neutral';
+    return {
+      signal: null,
+      ai: {
+        ...ai,
+        status: 'WAIT',
+        candidateDirection: sig?.direction ?? (m5.structure === 'BULL' ? 'BUY' : m5.structure === 'BEAR' ? 'SELL' : ai.candidateDirection),
+        biasSummary: blocked
+          ? ai.biasSummary
+          : `Third Eye M5: menunggu retest Area Signal${areas.length ? ` (${areas.join(' · ')})` : ''} · Struktur ${structBm} · ADX ${m5.adx.toFixed(1)}.`,
+      },
+    };
+  }
+
+  const entryZone: PriceZone = {
+    id: sig.id,
+    type: sig.direction === 'BUY' ? 'RBS' : 'SBR',
+    side: sig.direction,
+    priceLow: sig.zoneBottom,
+    priceHigh: sig.zoneTop,
+    midpoint: sig.zoneMid,
+    touches: 1,
+    originTime: sig.time,
+    source: 'Area Signal',
+    active: true,
+  };
+
+  const score = Math.min(
+    100,
+    72 + (sig.htfAligned ? 14 : 0) + (sig.adx >= 25 ? 10 : sig.adx >= 20 ? 6 : 0),
+  );
+
+  return {
+    signal: sig,
+    ai: {
+      ...ai,
+      status: sig.direction,
+      candidateDirection: sig.direction,
+      confluenceScore: score,
+      nearestZone: entryZone,
+      biasSummary: `Third Eye M5 ${sig.direction}: Retest Area Signal ${sig.zoneMid.toFixed(2)} · SL ${sig.sl.toFixed(2)} (${sig.slPips}p) · TP1 ${sig.tp1.toFixed(2)} (1:1 BE) · TP2 ${sig.tp2.toFixed(2)} (1:2) · ADX ${sig.adx.toFixed(1)}.`,
+    },
   };
 }
