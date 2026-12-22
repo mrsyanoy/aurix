@@ -5,6 +5,7 @@ import { KatanaStyleChart } from './KatanaStyleChart';
 import { evaluateAgentCouncil } from './council';
 import { applyXauMasterDecision, evaluateXauMaster, resolveStructures, resolveZones, usesXauMaster } from './xauMaster';
 import { evaluateM5AreaSignal } from './m5AreaSignal';
+import { evaluateDolPro, isDolSniperAligned } from './dolPro';
 import { NAS100_CONFIG, type AssetId } from './feedTypes';
 import { useLiveBook } from './liveFeed';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
@@ -2874,6 +2875,15 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
     return evaluateM5AreaSignal(closedM5, closedH1);
   }, [asset, book?.m5Sniper, snapshot.candlesByTf.M5, snapshot.candlesByTf.H1, snapshot.updatedAtMs]);
 
+  const dolPro = useMemo(() => {
+    if (asset !== 'XAUUSD') return null;
+    if (book?.dolPro) return book.dolPro;
+    const closedM5 = snapshot.candlesByTf.M5.filter((c) => c.time + TF_DURATION_MS.M5 <= snapshot.updatedAtMs);
+    const closedH1 = snapshot.candlesByTf.H1.filter((c) => c.time + TF_DURATION_MS.H1 <= snapshot.updatedAtMs);
+    const closedH4 = snapshot.candlesByTf.H4.filter((c) => c.time + TF_DURATION_MS.H4 <= snapshot.updatedAtMs);
+    return evaluateDolPro({ M5: closedM5, H1: closedH1, H4: closedH4 });
+  }, [asset, book?.dolPro, snapshot.candlesByTf.M5, snapshot.candlesByTf.H1, snapshot.candlesByTf.H4, snapshot.updatedAtMs]);
+
   const killzoneInfo = useMemo(() => getKillzoneStatus(snapshot.updatedAtMs), [snapshot.updatedAtMs]);
 
   const entryMarkers = useMemo<ChartEntryMarker[]>(() => {
@@ -3962,6 +3972,11 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                         <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-[#00E676]/20 text-[#00E676] border border-[#00E676]/40">
                           {getSignalGrade(aiState.confluenceScore)}
                         </span>
+                        {asset === 'XAUUSD' && (aiState.status === 'BUY' || aiState.status === 'SELL') && isDolSniperAligned(aiState.status, dolPro) && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-200 border border-amber-400/60">
+                            ◆ SNIPER DOL {dolPro?.grade} · TARGET {dolPro?.target?.toFixed(2)}
+                          </span>
+                        )}
                         {active?.breakevenArmed && (
                           <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-200 border border-amber-400/45">
                             SL → BREAKEVEN
@@ -4384,6 +4399,12 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                   Area SELL: {m5Sniper.supplyZone.midpoint.toFixed(2)}
                 </span>
               )}
+              {dolPro && dolPro.target !== null && (
+                <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/45 text-[11px] font-mono text-amber-200">
+                  ◆ DOL {dolPro.grade} {dolPro.side === 1 ? '▲' : '▼'} {dolPro.kind} {dolPro.target.toFixed(2)}
+                  {dolPro.pot !== null ? ` (${dolPro.pot.toFixed(0)}%)` : ''}
+                </span>
+              )}
             </div>
 
             {m5Sniper.latestQualifiedSignal ? (
@@ -4432,6 +4453,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               assetLabel={asset}
               htfCandles={snapshot.candlesByTf.H1}
               useXauMaster={usesXauMaster(config)}
+              dolPro={dolPro}
               signalStatus={aiState.status}
               activeTrade={
                 active

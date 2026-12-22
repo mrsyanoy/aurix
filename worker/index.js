@@ -12,6 +12,7 @@ import { economicCalendar } from './news.ts';
 import { evaluateAgentCouncil } from '../src/council.ts';
 import { TF_DURATION_MS, getKillzoneStatus, getXauMarketStatus, isXauMarketOpen } from '../src/engine.ts';
 import { evaluateM5AreaSignal } from '../src/m5AreaSignal.ts';
+import { evaluateDolPro, isDolSniperAligned } from '../src/dolPro.ts';
 import {
   PUSH_LAST_NAS_KEY,
   PUSH_LAST_XAU_KEY,
@@ -181,15 +182,35 @@ function sanitizeAlerts(list) {
   return out;
 }
 
-function buildSignalPushPayload(assetLabel, active) {
+function buildSignalPushPayload(assetLabel, active, dolPro = null) {
   const grade = active.confluenceScore >= 80 ? 'A+' : active.confluenceScore >= 68 ? 'A' : 'B+';
   const zRange = `${active.zoneLow.toFixed(2)} - ${active.zoneHigh.toFixed(2)}`;
+  const sniper = assetLabel === 'GOLD' && isDolSniperAligned(active.direction, dolPro);
+  const title = sniper
+    ? `◆ SNIPER ${assetLabel} ${active.direction} [DOL ${dolPro.grade}]`
+    : `${assetLabel} ${active.direction} NOW [${grade}]`;
+  const dolLine =
+    assetLabel === 'GOLD' && dolPro?.target
+      ? `\nDOL Target: ${dolPro.kind} ${dolPro.target.toFixed(2)} (${dolPro.grade}${sniper ? ' · SELARI' : ''})`
+      : '';
   return {
-    title: `${assetLabel} ${active.direction} NOW [${grade}]`,
-    body: `ENTRY: ${active.entryPrice.toFixed(2)} | ZONE: ${zRange}\nSL: ${active.levels.slPrice.toFixed(2)} (${active.levels.slPips}p)\nTP1 (BE): ${active.levels.tp1Price.toFixed(2)}\nTP2: ${active.levels.tp2Price.toFixed(2)}\n${active.zoneLabel} · Third Eye Retest`,
+    title,
+    body: `ENTRY: ${active.entryPrice.toFixed(2)} | ZONE: ${zRange}\nSL: ${active.levels.slPrice.toFixed(2)} (${active.levels.slPips}p)\nTP1 (BE): ${active.levels.tp1Price.toFixed(2)}\nTP2: ${active.levels.tp2Price.toFixed(2)}${dolLine}`,
     url: './',
     tag: `aurix-${assetLabel.toLowerCase()}-signal`,
   };
+}
+
+function computeXauDolPro(snapshot, now) {
+  const tf = snapshot?.candlesByTf;
+  if (!tf || !Array.isArray(tf.M5) || tf.M5.length < 20) return null;
+  const closed = {
+    M5: tf.M5.filter((c) => c.time + TF_DURATION_MS.M5 <= now),
+    H1: Array.isArray(tf.H1) ? tf.H1.filter((c) => c.time + TF_DURATION_MS.H1 <= now) : [],
+    H4: Array.isArray(tf.H4) ? tf.H4.filter((c) => c.time + TF_DURATION_MS.H4 <= now) : [],
+  };
+  if (closed.M5.length < 20) return null;
+  return evaluateDolPro(closed);
 }
 
 function buildM5SniperPushPayload(sig) {
@@ -242,7 +263,8 @@ async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = [], e
       const lastId = await getPushMeta(env, PUSH_LAST_XAU_KEY);
       if (lastId !== xauFeed.active.id) {
         await setPushMeta(env, PUSH_LAST_XAU_KEY, xauFeed.active.id);
-        signalPayloads.push(buildSignalPushPayload('GOLD', xauFeed.active));
+        const dolPro = computeXauDolPro(xauFeed.snapshot, now);
+        signalPayloads.push(buildSignalPushPayload('GOLD', xauFeed.active, dolPro));
       }
     }
   }
@@ -475,6 +497,10 @@ export default {
         asset === 'XAUUSD' && result.feed?.snapshot
           ? computeXauM5Sniper(result.feed.snapshot, now)
           : undefined;
+      const dolPro =
+        asset === 'XAUUSD' && result.feed?.snapshot
+          ? computeXauDolPro(result.feed.snapshot, now)
+          : undefined;
       return jsonResp(
         {
           ok: true,
@@ -485,6 +511,7 @@ export default {
           engineControl,
           ...(council ? { council } : {}),
           ...(m5Sniper ? { m5Sniper } : {}),
+          ...(dolPro ? { dolPro } : {}),
         },
         200,
         request,

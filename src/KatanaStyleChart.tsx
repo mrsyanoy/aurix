@@ -27,6 +27,7 @@ import {
   type StructureEvent,
 } from './engine';
 import { evaluateXauMaster } from './xauMaster';
+import type { DolProResult } from './dolPro';
 
 export type ChartViewMode = 'confluence' | 'tradingview';
 export type UiLang = 'bm' | 'en';
@@ -55,6 +56,7 @@ export interface KatanaChartProps {
   assetLabel?: string;
   htfCandles: Candle[];
   useXauMaster: boolean;
+  dolPro?: DolProResult | null;
   signalStatus?: SignalStatus;
   activeTrade?: {
     direction: 'BUY' | 'SELL';
@@ -133,6 +135,7 @@ export const KatanaStyleChart: React.FC<KatanaChartProps> = ({
   assetLabel = 'XAUUSD',
   htfCandles,
   useXauMaster,
+  dolPro = null,
   signalStatus = 'WAIT',
   activeTrade = null,
 }) => {
@@ -147,6 +150,7 @@ export const KatanaStyleChart: React.FC<KatanaChartProps> = ({
 
   const [showStructure, setShowStructure] = useState(true);
   const [showXauMaster, setShowXauMaster] = useState(true);
+  const [showDolPro, setShowDolPro] = useState(true);
   const [showDetails, setShowDetails] = useState(true);
   const [hoverCandle, setHoverCandle] = useState<Candle | null>(null);
 
@@ -762,6 +766,64 @@ export const KatanaStyleChart: React.FC<KatanaChartProps> = ({
         }
       }
 
+      // 4b. XAU DOL Pro External Liquidity Target Band & Projection (gold)
+      if (showDolPro && dolPro && dolPro.target !== null && dolPro.bandHigh !== null && dolPro.bandLow !== null) {
+        const yT = priceToY(dolPro.target);
+        const yHi = priceToY(dolPro.bandHigh);
+        const yLo = priceToY(dolPro.bandLow);
+        if (yT !== null && yHi !== null && yLo !== null && yLo >= 0 && yHi <= plotH) {
+          const startX = Math.max(0, dolPro.originTime ? (timeToX(dolPro.originTime) ?? 0) : plotW * 0.25);
+          const bandH = Math.max(4, yLo - yHi);
+          ctx.save();
+          ctx.fillStyle = 'rgba(237, 189, 102, 0.14)';
+          ctx.fillRect(startX, yHi, plotW - startX, bandH);
+          ctx.strokeStyle = 'rgba(237, 189, 102, 0.72)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 3]);
+          ctx.strokeRect(startX, yHi, plotW - startX, bandH);
+          ctx.setLineDash([]);
+          ctx.strokeStyle = '#EDBD66';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(startX, yT);
+          ctx.lineTo(plotW, yT);
+          ctx.stroke();
+
+          // Dashed gold projection line from latest candle to DOL target
+          const lastBar = cleanCandles[cleanCandles.length - 1];
+          const lx = ts.timeToCoordinate(toChartSec(lastBar.time));
+          const ly = priceToY(lastBar.close);
+          if (lx !== null && ly !== null) {
+            ctx.strokeStyle = 'rgba(237, 189, 102, 0.65)';
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(lx, ly);
+            ctx.lineTo(plotW - 8, yT);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+
+          const pill = `◆ ${dolPro.grade} ${dolPro.kind}${dolPro.merged > 1 ? ` ×${dolPro.merged}` : ''} · ${dolPro.target.toFixed(2)}${dolPro.pot !== null ? ` (${dolPro.pot.toFixed(0)}%)` : ''}`;
+          ctx.font = '700 9.5px Inter, ui-monospace, monospace';
+          const tw = ctx.measureText(pill).width + 14;
+          const bh = 18;
+          const bx = Math.max(6, plotW - tw - 8);
+          const by = Math.max(4, Math.min(plotH - bh - 4, yT - bh / 2));
+          ctx.fillStyle = 'rgba(44, 34, 20, 0.95)';
+          ctx.beginPath();
+          ctx.roundRect(bx, by, tw, bh, 4);
+          ctx.fill();
+          ctx.strokeStyle = '#EDBD66';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.fillStyle = '#F4DCA8';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(pill, bx + 7, by + bh / 2 + 0.5);
+          ctx.restore();
+        }
+      }
+
       // 4. Recent Entry Markers
       for (const em of entryMarkers) {
         const cx = ts.timeToCoordinate(toChartSec(em.time));
@@ -795,6 +857,8 @@ export const KatanaStyleChart: React.FC<KatanaChartProps> = ({
     breakouts,
     entryMarkers,
     xmOverlay,
+    dolPro,
+    showDolPro,
     showStructure,
     showDetails,
     timeframe,
@@ -914,6 +978,19 @@ export const KatanaStyleChart: React.FC<KatanaChartProps> = ({
                 }`}
               >
                 XAU Master
+              </button>
+            )}
+            {dolPro && dolPro.target !== null && (
+              <button
+                type="button"
+                onClick={() => setShowDolPro((prev) => !prev)}
+                className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                  showDolPro
+                    ? 'bg-amber-500/15 border-amber-400/50 text-amber-300'
+                    : 'bg-[#121821] border-[#1E293B] text-slate-400 hover:text-white'
+                }`}
+              >
+                ◆ DOL {dolPro.grade}
               </button>
             )}
             <button

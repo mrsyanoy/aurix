@@ -3,6 +3,7 @@ import type { LiveSignal } from '../worker/strategy';
 import type { EconomicRelease } from '../worker/news';
 import type { AgentCouncilResult } from './council';
 import type { M5AreaResult } from './m5AreaSignal';
+import type { DolProResult } from './dolPro';
 
 export type AssetId = 'XAUUSD' | 'NAS100';
 
@@ -45,4 +46,5 @@ export type LiveBook = { feed: SignalFeed; history: SignalRecord[]; serverTime: 
   news?: { events: EconomicRelease[]; updatedAtMs: number | null; source: string | null; unavailable?: string };
   council?: AgentCouncilResult;
   engineControl?: EngineControlState;
-  m5Sniper?: M5AreaResult };
+  m5Sniper?: M5AreaResult;
+  dolPro?: DolProResult };
