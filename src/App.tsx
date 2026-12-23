@@ -6,6 +6,7 @@ import { evaluateAgentCouncil } from './council';
 import { applyXauMasterDecision, evaluateXauMaster, resolveStructures, resolveZones, usesXauMaster } from './xauMaster';
 import { evaluateM5AreaSignal } from './m5AreaSignal';
 import { evaluateDolPro, isDolSniperAligned } from './dolPro';
+import { summarizeOrderflowConfluence } from './orderflowProfile';
 import { NAS100_CONFIG, type AssetId } from './feedTypes';
 import { useLiveBook } from './liveFeed';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
@@ -2884,6 +2885,13 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
     return evaluateDolPro({ M5: closedM5, H1: closedH1, H4: closedH4 });
   }, [asset, book?.dolPro, snapshot.candlesByTf.M5, snapshot.candlesByTf.H1, snapshot.candlesByTf.H4, snapshot.updatedAtMs]);
 
+  const orderflowInfo = useMemo(() => {
+    const tfMs = TF_DURATION_MS[timeframe];
+    const closed = activeTfCandles.filter((c) => c.time + tfMs <= snapshot.updatedAtMs);
+    const tol = asset === 'NAS100' ? 15 : 1.5;
+    return summarizeOrderflowConfluence(activeTfCandles, closed, timeframe, snapshot.lastPrice, tol);
+  }, [activeTfCandles, timeframe, snapshot.updatedAtMs, snapshot.lastPrice, asset]);
+
   const killzoneInfo = useMemo(() => getKillzoneStatus(snapshot.updatedAtMs), [snapshot.updatedAtMs]);
 
   const entryMarkers = useMemo<ChartEntryMarker[]>(() => {
@@ -4403,6 +4411,29 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                 <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/45 text-[11px] font-mono text-amber-200">
                   ◆ DOL {dolPro.grade} {dolPro.side === 1 ? '▲' : '▼'} {dolPro.kind} {dolPro.target.toFixed(2)}
                   {dolPro.pot !== null ? ` (${dolPro.pot.toFixed(0)}%)` : ''}
+                </span>
+              )}
+              {orderflowInfo.hvn.nearestActivePoc && (
+                <span className="px-2 py-0.5 rounded bg-blue-500/15 border border-blue-400/45 text-[11px] font-mono text-blue-200">
+                  ▮ {orderflowInfo.atActiveHvn ? 'DI ZON HVN' : 'POC'}{' '}
+                  {(
+                    orderflowInfo.atActiveHvn?.pocPrice ??
+                    orderflowInfo.atActiveHvn?.midpoint ??
+                    orderflowInfo.hvn.nearestActivePoc.pocPrice ??
+                    orderflowInfo.hvn.nearestActivePoc.midpoint
+                  ).toFixed(2)}{' '}
+                  ({orderflowInfo.hvn.nearestActivePoc.dominantSide} {orderflowInfo.hvn.nearestActivePoc.dominantPct}%)
+                </span>
+              )}
+              {orderflowInfo.recentAbsorption && (
+                <span
+                  className={`px-2 py-0.5 rounded border text-[11px] font-mono ${
+                    orderflowInfo.recentAbsorption.side === 'BUY'
+                      ? 'bg-emerald-500/15 border-emerald-400/45 text-emerald-200'
+                      : 'bg-rose-500/15 border-rose-400/45 text-rose-200'
+                  }`}
+                >
+                  ● ABSORB {orderflowInfo.recentAbsorption.side} @ {orderflowInfo.recentAbsorption.price.toFixed(2)} ({orderflowInfo.recentAbsorption.zScore}σ)
                 </span>
               )}
             </div>

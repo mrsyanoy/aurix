@@ -28,6 +28,11 @@ import {
 } from './engine';
 import { evaluateXauMaster } from './xauMaster';
 import type { DolProResult } from './dolPro';
+import {
+  evaluateHeavyAbsorption,
+  evaluateHvnProfile,
+  formatCompactVolume,
+} from './orderflowProfile';
 
 export type ChartViewMode = 'confluence' | 'tradingview';
 export type UiLang = 'bm' | 'en';
@@ -151,6 +156,8 @@ export const KatanaStyleChart: React.FC<KatanaChartProps> = ({
   const [showStructure, setShowStructure] = useState(true);
   const [showXauMaster, setShowXauMaster] = useState(true);
   const [showDolPro, setShowDolPro] = useState(true);
+  const [showHvn, setShowHvn] = useState(true);
+  const [showAbsorption, setShowAbsorption] = useState(true);
   const [showDetails, setShowDetails] = useState(true);
   const [hoverCandle, setHoverCandle] = useState<Candle | null>(null);
 
@@ -166,6 +173,29 @@ export const KatanaStyleChart: React.FC<KatanaChartProps> = ({
       .sort((a, b) => a[0] - b[0])
       .map(([, c]) => c);
   }, [candles]);
+
+  const candleVolumeBySec = useMemo(() => {
+    const m = new Map<number, number>();
+    for (const c of cleanCandles) {
+      m.set(Math.floor(c.time / 1000), Number.isFinite(c.volume) ? c.volume : 0);
+    }
+    return m;
+  }, [cleanCandles]);
+  const candleVolRef = useRef<Map<number, number>>(candleVolumeBySec);
+  candleVolRef.current = candleVolumeBySec;
+
+  // ATAS Orderflow ports: HVN Volume Profile & Heavy Absorption (non-repainting on closed bars)
+  const hvnOverlay = useMemo(
+    () => (showHvn ? evaluateHvnProfile(cleanCandles, timeframe) : null),
+    [showHvn, cleanCandles, timeframe]
+  );
+
+  const absOverlay = useMemo(() => {
+    if (!showAbsorption) return null;
+    const tfMs = TF_DURATION_MS[timeframe];
+    const closed = cleanCandles.filter((c) => c.time + tfMs <= updatedAtMs);
+    return evaluateHeavyAbsorption(closed);
+  }, [showAbsorption, cleanCandles, timeframe, updatedAtMs]);
 
   const ema20Points = useMemo(() => {
     if (cleanCandles.length < 2) return [];
@@ -301,7 +331,7 @@ export const KatanaStyleChart: React.FC<KatanaChartProps> = ({
           high: data.high,
           low: data.low,
           close: data.close,
-          volume: 0,
+          volume: candleVolRef.current.get(param.time) ?? 0,
         });
       }
     });
@@ -499,6 +529,110 @@ export const KatanaStyleChart: React.FC<KatanaChartProps> = ({
           }
         }
         flushRun();
+      }
+
+      // 1b. ATAS HVN Volume Profile (Period Histograms + HVN/POC Zones Extended Until Touched)
+      if (hvnOverlay && hvnOverlay.periods.length > 0) {
+        const placedHvnYs: number[] = [];
+        for (const p of hvnOverlay.periods) {
+          const xStart = timeToX(p.startTime);
+          const xEndPeriod = p.isDeveloping ? plotW : (timeToX(p.endTime) ?? plotW);
+          if (xStart !== null && xEndPeriod > 0 && xStart < plotW) {
+            const left = Math.max(0, xStart);
+            const spanW = Math.max(12, Math.min(plotW, xEndPeriod) - left);
+            const maxBarW = Math.min(58, Math.max(14, spanW * 0.42));
+            for (const bin of p.bins) {
+              const y1 = priceToY(bin.price + p.tickSize * 0.5);
+              const y2 = priceToY(bin.price - p.tickSize * 0.5);
+              if (y1 === null || y2 === null) continue;
+              const topY = Math.min(y1, y2);
+              const botY = Math.max(y1, y2);
+              if (botY < 0 || topY > plotH) continue;
+              const bh = Math.max(1, botY - topY - 0.25);
+              const bw = Math.max(1.5, bin.ratio * maxBarW);
+              ctx.fillStyle = bin.isPoc
+                ? p.isDeveloping
+                  ? 'rgba(255, 165, 0, 0.22)'
+                  : 'rgba(255, 165, 0, 0.34)'
+                : p.isDeveloping
+                  ? 'rgba(100, 180, 255, 0.08)'
+                  : 'rgba(100, 180, 255, 0.13)';
+              ctx.fillRect(left, topY, bw, bh);
+            }
+          }
+
+          // HVN & POC horizontal cluster bands (extend until touched)
+          for (const cl of p.clusters) {
+            const cx1 = timeToX(cl.startTime);
+            const cx2 = cl.touched && cl.touchedTime !== null ? timeToX(cl.touchedTime) : plotW;
+            if (cx1 === null || cx2 === null) continue;
+            const left = Math.max(0, cx1);
+            const right = Math.min(plotW, cx2);
+            if (right <= left || right < 0 || left > plotW) continue;
+
+            const yA = priceToY(cl.top + p.tickSize * 0.5);
+            const yB = priceToY(cl.bottom - p.tickSize * 0.5);
+            if (yA === null || yB === null) continue;
+            const topY = Math.min(yA, yB);
+            const botY = Math.max(yA, yB);
+            if (botY < 0 || topY > plotH) continue;
+            const bandH = Math.max(2, botY - topY);
+
+            ctx.fillStyle = cl.isPoc
+              ? cl.touched
+                ? 'rgba(255, 165, 0, 0.06)'
+                : 'rgba(255, 165, 0, 0.14)'
+              : cl.touched
+                ? 'rgba(100, 149, 237, 0.05)'
+                : 'rgba(100, 149, 237, 0.14)';
+            ctx.fillRect(left, topY, right - left, bandH);
+
+            if (cl.isPoc && cl.pocPrice !== null) {
+              const yPoc = priceToY(cl.pocPrice);
+              if (yPoc !== null && yPoc >= 0 && yPoc <= plotH) {
+                ctx.save();
+                ctx.strokeStyle = cl.touched ? 'rgba(255, 165, 0, 0.35)' : 'rgba(255, 165, 0, 0.85)';
+                ctx.lineWidth = cl.touched ? 1 : 1.7;
+                ctx.beginPath();
+                ctx.moveTo(left, yPoc);
+                ctx.lineTo(right, yPoc);
+                ctx.stroke();
+                ctx.restore();
+              }
+            }
+          }
+        }
+
+        // Right-edge compact badges for up to 3 nearest untouched active POC/HVN zones
+        const nearActive = [...hvnOverlay.activeZones]
+          .filter((z) => !z.isDeveloping)
+          .sort((a, b) => Math.abs(a.midpoint - currentPrice) - Math.abs(b.midpoint - currentPrice))
+          .slice(0, 3);
+
+        for (const cl of nearActive) {
+          const yMid = priceToY(cl.pocPrice ?? cl.midpoint);
+          if (yMid === null || yMid < 8 || yMid > plotH - 8) continue;
+          if (placedHvnYs.some((py) => Math.abs(py - yMid) < 18)) continue;
+          placedHvnYs.push(yMid);
+
+          const tag = `${cl.isPoc ? 'POC' : 'HVN'} ${(cl.pocPrice ?? cl.midpoint).toFixed(2)} · ${formatCompactVolume(cl.peakVolume)} | ${cl.dominantPct}%`;
+          ctx.font = '700 8.5px Inter, ui-monospace, monospace';
+          const tw = ctx.measureText(tag).width + 10;
+          const bh = 15;
+          const bx = Math.max(6, plotW - tw - 8);
+          const by = Math.max(4, Math.min(plotH - bh - 4, yMid - bh / 2));
+          ctx.fillStyle = cl.isPoc ? 'rgba(46, 29, 8, 0.92)' : 'rgba(15, 28, 52, 0.92)';
+          ctx.beginPath();
+          ctx.roundRect(bx, by, tw, bh, 3);
+          ctx.fill();
+          ctx.strokeStyle = cl.isPoc ? 'rgba(255, 165, 0, 0.8)' : 'rgba(100, 149, 237, 0.75)';
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          ctx.fillStyle = cl.isPoc ? '#FDBA74' : '#93C5FD';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(tag, bx + 5, by + bh / 2 + 0.5);
+        }
       }
 
       // 2. SnR / Target Signal Zones
@@ -824,6 +958,36 @@ export const KatanaStyleChart: React.FC<KatanaChartProps> = ({
         }
       }
 
+      // 4c. ATAS Heavy Absorption Wick Circles (+2σ Absorbed Volume Bursts)
+      if (absOverlay && absOverlay.events.length > 0) {
+        for (const ev of absOverlay.events) {
+          const cx = ts.timeToCoordinate(toChartSec(ev.time));
+          const cy = priceToY(ev.price);
+          if (cx === null || cy === null) continue;
+          const r = ev.radiusPx;
+          if (cx + r < 0 || cx - r > plotW || cy + r < 0 || cy - r > plotH) continue;
+
+          const isBuy = ev.side === 'BUY';
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.fillStyle = isBuy ? 'rgba(0, 210, 110, 0.28)' : 'rgba(244, 63, 94, 0.28)';
+          ctx.fill();
+          ctx.lineWidth = 1.35;
+          ctx.strokeStyle = isBuy ? 'rgba(0, 230, 118, 0.92)' : 'rgba(251, 113, 133, 0.92)';
+          ctx.stroke();
+
+          ctx.font = '700 8.5px Inter, ui-monospace, monospace';
+          ctx.fillStyle = '#FFFFFF';
+          ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+          ctx.shadowBlur = 3;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(ev.volumeLabel, cx, cy + 0.5);
+          ctx.restore();
+        }
+      }
+
       // 4. Recent Entry Markers
       for (const em of entryMarkers) {
         const cx = ts.timeToCoordinate(toChartSec(em.time));
@@ -859,6 +1023,9 @@ export const KatanaStyleChart: React.FC<KatanaChartProps> = ({
     xmOverlay,
     dolPro,
     showDolPro,
+    hvnOverlay,
+    absOverlay,
+    currentPrice,
     showStructure,
     showDetails,
     timeframe,
@@ -995,6 +1162,30 @@ export const KatanaStyleChart: React.FC<KatanaChartProps> = ({
             )}
             <button
               type="button"
+              onClick={() => setShowHvn((prev) => !prev)}
+              title="ATAS HVN Volume Profile & POC (Extend Until Touched)"
+              className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                showHvn
+                  ? 'bg-blue-500/15 border-blue-400/50 text-blue-300'
+                  : 'bg-[#121821] border-[#1E293B] text-slate-400 hover:text-white'
+              }`}
+            >
+              HVN · POC
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAbsorption((prev) => !prev)}
+              title="ATAS Heavy Absorption (+2σ Wick Volume Bursts)"
+              className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                showAbsorption
+                  ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
+                  : 'bg-[#121821] border-[#1E293B] text-slate-400 hover:text-white'
+              }`}
+            >
+              ● Absorb
+            </button>
+            <button
+              type="button"
               onClick={() => setShowDetails((prev) => !prev)}
               title="Sesi Killzone (ASIA / LONDON / NY)"
               className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
@@ -1061,7 +1252,7 @@ export const KatanaStyleChart: React.FC<KatanaChartProps> = ({
           {hoverCandle && (
             <div className="pointer-events-none absolute top-2.5 left-3 z-20 bg-[#0B0F14]/92 border border-[#243142] rounded-lg px-3 py-1.5 text-[11px] shadow-xl backdrop-blur-sm">
               <div className="text-slate-400 font-mono mb-0.5">{formatMytShort(hoverCandle.time)} MYT</div>
-              <div className="grid grid-cols-4 gap-2.5 font-mono">
+              <div className="grid grid-cols-5 gap-2.5 font-mono">
                 <div>
                   <span className="text-slate-500 mr-1">O</span>
                   <span className="text-white">{hoverCandle.open.toFixed(2)}</span>
@@ -1077,6 +1268,10 @@ export const KatanaStyleChart: React.FC<KatanaChartProps> = ({
                 <div>
                   <span className="text-slate-500 mr-1">C</span>
                   <span className="text-white font-semibold">{hoverCandle.close.toFixed(2)}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 mr-1">V</span>
+                  <span className="text-sky-300">{formatCompactVolume(hoverCandle.volume)}</span>
                 </div>
               </div>
             </div>
