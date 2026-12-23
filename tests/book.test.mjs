@@ -229,6 +229,15 @@ test('d1KvGet and d1KvPut persist and overwrite keys in D1 without touching KV',
   assert.equal(await d1KvGet(db, 'asset:NAS100:state'), JSON.stringify({ v: 2 }));
 });
 
+test('cron jitter up to <2m after boundary still publishes signal instead of dropping it', async () => {
+  const db = makeDB();
+  // Simulated 1-minute retry (75s after boundary) still publishes cleanly
+  await tick(db, closeMs + 75_000, market, undefined, DEFAULT_CONFIG);
+  const res = await readFeed(db);
+  assert.ok(res.feed.active, 'signal must publish within <2m grace window');
+  assert.equal(res.feed.checkedMs, closeMs + minute);
+});
+
 test('tick defaults to THIRD_EYE_M5_CONFIG and keeps legacy non-retest fixtures in WAIT', async () => {
   const db = makeDB();
   await tick(db, closeMs, market);

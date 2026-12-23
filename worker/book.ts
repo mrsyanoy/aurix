@@ -132,9 +132,10 @@ export async function advance(prev: SignalFeed | null, now: number,
   } else if (!active && newBoundary) {
     const decision = evaluateClosed(snapshot, boundary, config);
     ai = decision.ai;
-    // Publish only on a fresh boundary. No retroactive trades on startup.
+    // Publish on a fresh boundary (< 2m grace for cron jitter & exchange candle finalization).
+    // No retroactive trades on startup.
     const publishedAtMs = market === liveMarket ? Date.now() : now;
-    if (decision.active && publishedAtMs - boundary < minute && !closure) {
+    if (decision.active && publishedAtMs - boundary < 2 * minute && !closure) {
       const veto = vetoCheck?.(snapshot, decision.ai, now);
       if (veto?.vetoed) {
         ai = {
@@ -144,7 +145,7 @@ export async function advance(prev: SignalFeed | null, now: number,
         };
       } else {
         active = opened = {...decision.active, publishedAtMs};
-        checked = boundary;
+        checked = end;
       }
     } else if (decision.active) {
       ai = waiting(ai);
