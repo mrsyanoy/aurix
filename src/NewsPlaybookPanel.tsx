@@ -197,7 +197,7 @@ export const NewsPlaybookPanel: React.FC<NewsPlaybookPanelProps> = ({
     [events, nearestSellZone, nearestBuyZone, lastPrice, h1Ema50, dailyDeltaPct, asset, council, effectiveNowMs]
   );
 
-  const assetCode = asset === 'NAS100' ? 'NAS100' : 'XAUUSD';
+  const assetCode = 'XAUUSD';
 
   return (
     <section className="bg-[#0B0F14] border border-[#1B2430] rounded-xl p-4 sm:p-5 space-y-4">

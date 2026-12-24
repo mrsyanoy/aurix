@@ -107,7 +107,7 @@ test('Retail Sales (prev 0.6%, est -0.1%) produces BUY lean and RETAIL tag', () 
     lastPrice: 3320.0,
     h1Ema50: 3330.0,
     dailyDeltaPct: -0.32,
-    asset: 'NAS100',
+    asset: 'XAUUSD',
     nowMs: NOW_MS,
   });
 
@@ -116,7 +116,7 @@ test('Retail Sales (prev 0.6%, est -0.1%) produces BUY lean and RETAIL tag', () 
   assert.equal(pb.category, 'RETAIL');
   assert.equal(pb.lean, 'BUY');
   assert.ok(pb.confidencePct >= 52 && pb.confidencePct <= 68);
-  assert.equal(pb.directionLabel, '▲ NAS100 BUY');
+  assert.equal(pb.directionLabel, '▲ XAUUSD BUY');
   assert.equal(pb.countdownEn, 'IN 5 HOURS');
   assert.equal(pb.countdownBm, '5 JAM LAGI');
   assert.match(pb.contextEn, /below H1 50 EMA/);

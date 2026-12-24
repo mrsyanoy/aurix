@@ -7,14 +7,12 @@
 
 import { readFeed, tick } from './book.ts';
 import { d1KvDelete, d1KvGet, d1KvPut } from './d1kv.ts';
-import { isNasdaqReady, readNasdaqFeed, resetNasdaqStorage, tickNasdaq } from './nasdaq.ts';
 import { economicCalendar } from './news.ts';
 import { evaluateAgentCouncil } from '../src/council.ts';
 import { TF_DURATION_MS, getKillzoneStatus, getXauMarketStatus, isXauMarketOpen } from '../src/engine.ts';
 import { evaluateM5AreaSignal } from '../src/m5AreaSignal.ts';
 import { evaluateDolPro, isDolSniperAligned } from '../src/dolPro.ts';
 import {
-  PUSH_LAST_NAS_KEY,
   PUSH_LAST_XAU_KEY,
   PUSH_LAST_XAU_M5_KEY,
   PUSH_SUB_PREFIX,
@@ -173,7 +171,7 @@ function sanitizeAlerts(list) {
   for (const item of list.slice(0, 20)) {
     if (!item || typeof item !== 'object') continue;
     const id = String(item.id || '').trim().slice(0, 64);
-    const asset = String(item.asset || 'XAUUSD').toUpperCase() === 'NAS100' ? 'NAS100' : 'XAUUSD';
+    const asset = 'XAUUSD';
     const condition = item.condition === 'below' ? 'below' : 'above';
     const targetPrice = Number(item.targetPrice);
     if (!id || !Number.isFinite(targetPrice) || targetPrice <= 0) continue;
@@ -248,7 +246,7 @@ async function setPushMeta(env, key, value) {
   if (env.ACCESS_KEYS) await env.ACCESS_KEYS.put(key, value);
 }
 
-async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = [], engineControl = { paused: false }) {
+async function dispatchCronPushes(env, xauFeed, now, newsEvents = [], engineControl = { paused: false }) {
   const pub = String(env.VAPID_PUBLIC_KEY || '').trim();
   const priv = String(env.VAPID_PRIVATE_KEY || '').trim();
   if (!pub || !priv || !env.ACCESS_KEYS) return;
@@ -268,18 +266,6 @@ async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = [], e
       }
     }
   }
-  if (!engineControl?.paused && nasFeed?.active?.id) {
-    const nasCouncil = nasFeed.snapshot && nasFeed.ai
-      ? evaluateAgentCouncil({ snapshot: nasFeed.snapshot, ai: nasFeed.ai, newsEvents, nowMs: now, asset: 'NAS100' })
-      : null;
-    if (!nasCouncil || nasCouncil.decision !== 'VETO') {
-      const lastId = await getPushMeta(env, PUSH_LAST_NAS_KEY);
-      if (lastId !== nasFeed.active.id) {
-        await setPushMeta(env, PUSH_LAST_NAS_KEY, nasFeed.active.id);
-        signalPayloads.push(buildSignalPushPayload('NAS100', nasFeed.active));
-      }
-    }
-  }
 
   // Throttle KV.list() to stay well below Cloudflare KV's 1,000 lists/day free tier:
   // list immediately whenever a live signal fires, or once every 5 minutes (~288/day) for custom price alerts.
@@ -287,7 +273,6 @@ async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = [], e
   if (signalPayloads.length === 0 && !checkPriceAlertsNow) return;
 
   const xauPrice = Number(xauFeed?.snapshot?.lastPrice);
-  const nasPrice = Number(nasFeed?.snapshot?.lastPrice);
 
   const listed = await env.ACCESS_KEYS.list({ prefix: PUSH_SUB_PREFIX, limit: 200 });
   if (!listed.keys.length) return;
@@ -316,7 +301,7 @@ async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = [], e
     if (Array.isArray(subRec.priceAlerts) && subRec.priceAlerts.length > 0) {
       for (const a of subRec.priceAlerts) {
         if (a.triggered) continue;
-        const spot = a.asset === 'NAS100' ? nasPrice : xauPrice;
+        const spot = xauPrice;
         if (!Number.isFinite(spot) || spot <= 0) continue;
         const crossed =
           (a.condition === 'above' && spot >= a.targetPrice) ||
@@ -324,10 +309,9 @@ async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = [], e
         if (crossed) {
           a.triggered = true;
           alertsDirty = true;
-          const label = a.asset === 'NAS100' ? 'NAS100' : 'XAU/USD';
           toSend.push({
-            title: `Amaran Harga ${label}`,
-            body: `${label} ${a.condition === 'above' ? '≥' : '≤'} ${a.targetPrice.toFixed(2)} (Spot ${spot.toFixed(2)})`,
+            title: 'Amaran Harga XAU/USD',
+            body: `XAU/USD ${a.condition === 'above' ? '≥' : '≤'} ${a.targetPrice.toFixed(2)} (Spot ${spot.toFixed(2)})`,
             url: './',
             tag: `aurix-price-${a.id}`,
           });
@@ -385,25 +369,23 @@ async function readStorageStats(env) {
       }
     }
   }
-  let nasHistoryRows = 0;
-  if (env.SIGNALS) {
-    const nasHistRaw = await d1KvGet(env.SIGNALS, 'asset:NAS100:history').catch(() => null);
-    if (nasHistRaw) {
-      try {
-        nasHistoryRows = JSON.parse(nasHistRaw).length || 0;
-      } catch {
-        nasHistoryRows = 0;
-      }
-    }
-  }
   return {
     xauClosedRows,
     xauAmbiguousRows,
     xauOpenRows,
-    nasHistoryRows,
     lastUpdatedMs,
     xauPrice,
   };
+}
+
+async function purgeLegacyNasdaqKeys(env) {
+  const legacyKeys = ['asset:NAS100:state', 'asset:NAS100:history', 'pushmeta:last_nas'];
+  for (const k of legacyKeys) {
+    if (env.SIGNALS) await d1KvDelete(env.SIGNALS, k).catch(() => {});
+    if (typeof env.ACCESS_KEYS?.delete === 'function') {
+      await env.ACCESS_KEYS.delete(k).catch(() => {});
+    }
+  }
 }
 
 export default {
@@ -417,19 +399,12 @@ export default {
     }
     const cal = await economicCalendar(env, now).catch(() => ({ events: [] }));
     const newsEvents = Array.isArray(cal?.events) ? cal.events : [];
-    const makeVetoCheck = (asset) => (snapshot, ai, ts) => {
-      const res = evaluateAgentCouncil({ snapshot, ai, newsEvents, nowMs: ts, asset });
+    const vetoCheck = (snapshot, ai, ts) => {
+      const res = evaluateAgentCouncil({ snapshot, ai, newsEvents, nowMs: ts, asset: 'XAUUSD' });
       return res.decision === 'VETO' ? { vetoed: true, reason: res.headlineBm } : { vetoed: false };
     };
     const control = await readEngineControl(env);
-    await tick(env.SIGNALS, now, undefined, makeVetoCheck('XAUUSD'), undefined, control);
-    let nasFeed = null;
-    if (env.ACCESS_KEYS) {
-      nasFeed = await tickNasdaq(env.ACCESS_KEYS, now, makeVetoCheck('NAS100'), control, env.SIGNALS).catch((err) => {
-        console.error('NAS100 tick error:', err instanceof Error ? err.message : String(err));
-        return null;
-      });
-    }
+    await tick(env.SIGNALS, now, undefined, vetoCheck, undefined, control);
     let xauFeed = null;
     if (env.SIGNALS) {
       const row = await env.SIGNALS.prepare('SELECT payload FROM signal_state WHERE id=1')
@@ -443,7 +418,7 @@ export default {
         }
       }
     }
-    await dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents, control).catch((err) => {
+    await dispatchCronPushes(env, xauFeed, now, newsEvents, control).catch((err) => {
       console.error('Cron push dispatch error:', err instanceof Error ? err.message : String(err));
     });
   },
@@ -463,7 +438,6 @@ export default {
           .first().catch(() => null);
         lastUpdate = row?.updated;
       }
-      const nas100Ready = env.ACCESS_KEYS ? await isNasdaqReady(env.ACCESS_KEYS, now, env.SIGNALS) : false;
       const control = await readEngineControl(env);
       const xauMarket = getXauMarketStatus(now);
       return jsonResp(
@@ -474,7 +448,6 @@ export default {
           adminConfigured: Boolean(env.ADMIN_KEY),
           signalsBound: Boolean(env.SIGNALS),
           signalsReady: Number.isFinite(lastUpdate) && now >= lastUpdate && now - lastUpdate <= 150000,
-          nas100Ready,
           enginePaused: control.paused,
           xauMarketOpen: xauMarket.isOpen,
           pushConfigured: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY),
@@ -519,24 +492,17 @@ export default {
           return jsonResp({ok:false, error:'Akses tidak sah atau telah tamat.'}, 403, request, env);
         }
       }
-      const asset = String(body.asset || 'XAUUSD').toUpperCase();
-      const result =
-        asset === 'NAS100'
-          ? await readNasdaqFeed(env.ACCESS_KEYS, body.historyVersion, body.snapshotMs, now, env.SIGNALS)
-          : env.SIGNALS && (await readFeed(env.SIGNALS, body.historyVersion, body.snapshotMs));
+      const asset = 'XAUUSD';
+      const result = env.SIGNALS && (await readFeed(env.SIGNALS, body.historyVersion, body.snapshotMs));
       if (!result) return jsonResp({ok:false, error:'Menunggu data pelayan.'}, 503, request, env);
       const news = await economicCalendar(env, now);
       const control = await readEngineControl(env);
       const xauMarket = getXauMarketStatus(now);
-      const providerName = String(result.feed?.snapshot?.providerName || '');
-      const marketOpen =
-        asset === 'NAS100'
-          ? !/closed|paused/i.test(providerName)
-          : xauMarket.isOpen;
+      const marketOpen = xauMarket.isOpen;
       const engineControl = {
         ...control,
         marketOpen,
-        ...(asset === 'XAUUSD' && !xauMarket.isOpen ? { marketClosedReason: xauMarket.reasonBm } : {}),
+        ...(!xauMarket.isOpen ? { marketClosedReason: xauMarket.reasonBm } : {}),
       };
       const council =
         result.feed?.snapshot && result.feed?.ai
@@ -548,14 +514,12 @@ export default {
               asset,
             })
           : undefined;
-      const m5Sniper =
-        asset === 'XAUUSD' && result.feed?.snapshot
-          ? computeXauM5Sniper(result.feed.snapshot, now)
-          : undefined;
-      const dolPro =
-        asset === 'XAUUSD' && result.feed?.snapshot
-          ? computeXauDolPro(result.feed.snapshot, now)
-          : undefined;
+      const m5Sniper = result.feed?.snapshot
+        ? computeXauM5Sniper(result.feed.snapshot, now)
+        : undefined;
+      const dolPro = result.feed?.snapshot
+        ? computeXauDolPro(result.feed.snapshot, now)
+        : undefined;
       return jsonResp(
         {
           ok: true,
@@ -603,7 +567,7 @@ export default {
           sub,
           {
             title: 'AURIX Push 24/7 Aktif!',
-            body: 'Peranti anda kini menerima isyarat XAU/USD, NAS100 & Amaran Harga walaupun skrin dikunci.',
+            body: 'Peranti anda kini menerima isyarat XAU/USD & Amaran Harga walaupun skrin dikunci.',
             url: './',
             tag: 'aurix-welcome-push',
           },
@@ -650,7 +614,7 @@ export default {
         sub,
         {
           title: 'Ujian Push 24/7 · AURIX',
-          body: 'Sambungan pelayan Cloudflare Push berjaya! Isyarat XAU/USD, NAS100 & Amaran Harga akan masuk terus ke peranti ini.',
+          body: 'Sambungan pelayan Cloudflare Push berjaya! Isyarat XAU/USD & Amaran Harga akan masuk terus ke peranti ini.',
           url: './',
           tag: 'aurix-test-push',
         },
@@ -788,16 +752,18 @@ export default {
       const mode = body.mode === 'full' ? 'full' : 'refresh';
       const before = await readStorageStats(env);
 
+      // Purge any leftover legacy NAS100 records from D1 app_kv & KV on every reset
+      await purgeLegacyNasdaqKeys(env);
+
       if (mode === 'full') {
         // Full signal wipe + fresh re-fetch (customer Access Keys & Push devices remain untouched)
         await env.SIGNALS.batch([
           env.SIGNALS.prepare('DELETE FROM signal_log'),
           env.SIGNALS.prepare('UPDATE signal_state SET revision = revision + 1, payload = NULL WHERE id = 1'),
         ]);
-        await resetNasdaqStorage(env.ACCESS_KEYS, env.SIGNALS, true);
-        for (const k of [PUSH_LAST_XAU_KEY, PUSH_LAST_NAS_KEY, PUSH_LAST_XAU_M5_KEY]) {
+        for (const k of [PUSH_LAST_XAU_KEY, PUSH_LAST_XAU_M5_KEY]) {
           await d1KvDelete(env.SIGNALS, k).catch(() => {});
-          if (env.ACCESS_KEYS) await env.ACCESS_KEYS.delete(k).catch(() => {});
+          if (typeof env.ACCESS_KEYS?.delete === 'function') await env.ACCESS_KEYS.delete(k).catch(() => {});
         }
       } else {
         // Refresh mode: purge ambiguous clutter, cap closed history <= 300, reset stale snapshot/cooldown, keep closed history & active trade
@@ -852,26 +818,22 @@ export default {
             ),
           ]);
         }
-        await resetNasdaqStorage(env.ACCESS_KEYS, env.SIGNALS, false);
       }
 
-      // Immediately pull fresh live market candles & prices right now so there is 0 delay
+      // Immediately pull fresh live XAU/USD candles & prices right now so there is 0 delay
       const cal = await economicCalendar(env, now).catch(() => ({ events: [] }));
       const newsEvents = Array.isArray(cal?.events) ? cal.events : [];
-      const makeVetoCheck = (asset) => (snapshot, ai, ts) => {
-        const res = evaluateAgentCouncil({ snapshot, ai, newsEvents, nowMs: ts, asset });
+      const vetoCheck = (snapshot, ai, ts) => {
+        const res = evaluateAgentCouncil({ snapshot, ai, newsEvents, nowMs: ts, asset: 'XAUUSD' });
         return res.decision === 'VETO' ? { vetoed: true, reason: res.headlineBm } : { vetoed: false };
       };
       const control = await readEngineControl(env);
 
       let xauSyncErr = null;
       if (body.skipLiveTick !== true) {
-        await tick(env.SIGNALS, now, undefined, makeVetoCheck('XAUUSD'), undefined, control).catch((err) => {
+        await tick(env.SIGNALS, now, undefined, vetoCheck, undefined, control).catch((err) => {
           xauSyncErr = err instanceof Error ? err.message : String(err);
         });
-        if (env.ACCESS_KEYS) {
-          await tickNasdaq(env.ACCESS_KEYS, now, makeVetoCheck('NAS100'), control, env.SIGNALS).catch(() => null);
-        }
       }
 
       const after = await readStorageStats(env);

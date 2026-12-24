@@ -7,7 +7,7 @@ import { applyXauMasterDecision, evaluateXauMaster, resolveStructures, resolveZo
 import { evaluateM5AreaSignal } from './m5AreaSignal';
 import { evaluateDolPro, isDolSniperAligned } from './dolPro';
 import { summarizeOrderflowConfluence } from './orderflowProfile';
-import { NAS100_CONFIG, type AssetId } from './feedTypes';
+import type { AssetId } from './feedTypes';
 import { useLiveBook } from './liveFeed';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
@@ -2180,15 +2180,8 @@ const InteractiveCandlestickChart: React.FC<CandlestickChartProps> = ({
 
 export default function App() {
   const sessionControls = React.useContext(SessionControls);
-  const postPush = React.useContext(PushApiContext);
   const [mode, setMode] = useState<FeedMode>('live_binance');
-  const [asset, setAssetState] = useState<AssetId>(() =>
-    safeStorageGet('aurix_asset', 'XAUUSD') === 'NAS100' ? 'NAS100' : 'XAUUSD'
-  );
-  const setAsset = useCallback((next: AssetId) => {
-    setAssetState(next);
-    safeStorageSet('aurix_asset', next);
-  }, []);
+  const asset: AssetId = 'XAUUSD';
   const live = useLiveBook(mode === 'live_binance', asset);
   if (mode === 'live_binance' && !live.book) {
     const en = safeStorageGet('xau_cd_lang', 'bm') === 'en';
@@ -2197,27 +2190,15 @@ export default function App() {
         <section className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-800 bg-[#0B0F14] p-6">
           <div className="flex items-center justify-between gap-2">
             <h1 className="font-black tracking-widest">AURIX</h1>
-            <div className="inline-flex p-0.5 rounded-lg bg-[#05070A] border border-[#1E293B]">
-              {(['XAUUSD', 'NAS100'] as const).map((id) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setAsset(id)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
-                    asset === id ? 'bg-[#00E676] text-[#05070A]' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {id === 'XAUUSD' ? 'XAU/USD' : 'NAS100'}
-                </button>
-              ))}
-            </div>
+            <span className="px-2.5 py-1 rounded-md text-[11px] font-bold bg-[#00E676]/15 border border-[#00E676]/40 text-[#00E676]">
+              XAU/USD
+            </span>
           </div>
           <p role="status" className="text-sm text-slate-300">{live.failed
-            ? (en ? `${asset === 'NAS100' ? 'NAS100' : 'XAU/USD'} live signals are unavailable. Reconnecting automatically.` : `Isyarat langsung ${asset === 'NAS100' ? 'NAS100' : 'XAU/USD'} belum tersedia. Sambungan akan dicuba semula.`)
-            : (en ? `Syncing ${asset === 'NAS100' ? 'NAS100 (NQ=F)' : 'XAU/USD'} signals and history…` : `Menyegerakkan isyarat ${asset === 'NAS100' ? 'NAS100 (NQ=F)' : 'XAU/USD'} dan rekod…`)}</p>
+            ? (en ? 'XAU/USD live signals are unavailable. Reconnecting automatically.' : 'Isyarat langsung XAU/USD belum tersedia. Sambungan akan dicuba semula.')
+            : (en ? 'Syncing XAU/USD signals and history…' : 'Menyegerakkan isyarat XAU/USD dan rekod…')}</p>
           {live.failed && <div className="flex flex-wrap gap-3">
             <button className="rounded-lg bg-emerald-400 px-4 py-3 font-semibold text-black" onClick={live.refresh}>{en ? 'Retry' : 'Cuba lagi'}</button>
-            {asset === 'NAS100' && <button className="rounded-lg border border-slate-700 px-3 py-3 text-slate-200" onClick={() => setAsset('XAUUSD')}>XAU/USD</button>}
             <button className="px-3 py-3 text-amber-300" onClick={() => setMode('demo')}>{en ? 'Open demo' : 'Buka demo'}</button>
           </div>}
           {sessionControls}
@@ -2225,18 +2206,17 @@ export default function App() {
       </main>
     );
   }
-  return <Dashboard key={`${mode}-${asset}`} live={mode === 'demo' ? null : live}
-    feedMode={mode} setFeedMode={setMode} asset={asset} setAsset={setAsset} />;
+  return <Dashboard key={mode} live={mode === 'demo' ? null : live}
+    feedMode={mode} setFeedMode={setMode} asset={asset} />;
 }
 
 type Detail = SignalRecord | (Omit<SignalRecord, 'outcome'|'pips'> & {outcome:'Open', pips:0});
 
-function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
+function Dashboard({live, feedMode, setFeedMode, asset}: {
   live: ReturnType<typeof useLiveBook> | null;
   feedMode: FeedMode;
   setFeedMode: (mode:FeedMode) => void;
   asset: AssetId;
-  setAsset: (asset: AssetId) => void;
 }) {
   const demoFeedRef = useRef<IPriceFeedProvider | null>(null);
   if (!live && !demoFeedRef.current) demoFeedRef.current = new DemoXauPriceFeed(20261210);
@@ -2251,7 +2231,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
     ...THIRD_EYE_M5_CONFIG,
     brokerOffsetUsd: Number(safeStorageGet('xau_cd_broker_offset', '0')) || 0,
   }));
-  const config = live ? (asset === 'NAS100' ? NAS100_CONFIG : THIRD_EYE_M5_CONFIG) : demoConfig;
+  const config = live ? THIRD_EYE_M5_CONFIG : demoConfig;
   const [timeframe, setTimeframe] = useState<ChartTimeframe>('M5');
   const [selectedMtfDetail, setSelectedMtfDetail] = useState<TrendTimeframe | null>(null);
   const [chartViewMode, setChartViewMode] = useState<ChartViewMode>('confluence');
@@ -2553,7 +2533,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
       e.preventDefault();
       const target = Number(alertPriceInput);
       if (!Number.isFinite(target) || target <= 0) return;
-      const assetLabel = asset === 'NAS100' ? 'NAS100' : 'XAU/USD';
+      const assetLabel = 'XAU/USD';
       const rule: PriceAlertRule = {
         id: `PA-${Date.now()}`,
         asset,
@@ -2888,7 +2868,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
   const orderflowInfo = useMemo(() => {
     const tfMs = TF_DURATION_MS[timeframe];
     const closed = activeTfCandles.filter((c) => c.time + tfMs <= snapshot.updatedAtMs);
-    const tol = asset === 'NAS100' ? 15 : 1.5;
+    const tol = 1.5;
     return summarizeOrderflowConfluence(activeTfCandles, closed, timeframe, snapshot.lastPrice, tol);
   }, [activeTfCandles, timeframe, snapshot.updatedAtMs, snapshot.lastPrice, asset]);
 
@@ -3216,8 +3196,8 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
         ok: true,
         msg:
           lang === 'en'
-            ? 'Auto 24/7 Push activated! XAU/USD, NAS100 & Price Alerts will be pushed to this device even when the screen is locked.'
-            : 'Push 24/7 automatik telah aktif! Isyarat XAU/USD, NAS100 & Amaran Harga akan masuk terus ke peranti ini walaupun skrin dikunci.',
+            ? 'Auto 24/7 Push activated! XAU/USD & Price Alerts will be pushed to this device even when the screen is locked.'
+            : 'Push 24/7 automatik telah aktif! Isyarat XAU/USD & Amaran Harga akan masuk terus ke peranti ini walaupun skrin dikunci.',
       });
       if (soundAlertsEnabled) playAlertChime('TEST');
     } catch (err) {
@@ -3508,9 +3488,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                 ) : (() => {
                   const isPaused = Boolean(book?.engineControl?.paused) || /paused/i.test(snapshot.providerName);
                   const isClosed = !isPaused && (book?.engineControl?.marketOpen === false || /closed/i.test(snapshot.providerName));
-                  const badgeLabel = asset === 'NAS100'
-                    ? isPaused ? 'NAS100 · PAUSED' : isClosed ? 'NAS100 · CLOSED' : 'LIVE · NQ=F'
-                    : isPaused ? 'GOLD · PAUSED' : isClosed ? 'GOLD · CLOSED' : 'LIVE · GOLD';
+                  const badgeLabel = isPaused ? 'GOLD · PAUSED' : isClosed ? 'GOLD · CLOSED' : 'LIVE · GOLD';
                   const badgeTone = isPaused
                     ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
                     : isClosed
@@ -3533,7 +3511,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
           <div className="flex max-sm:w-full items-center gap-3 sm:gap-5 bg-[#0B0F14] border border-[#1B2430] rounded-lg px-2.5 sm:px-3.5 py-1.5">
             <div className="max-sm:flex max-sm:w-full max-sm:items-center max-sm:justify-between max-sm:gap-2">
               <div className="text-[11px] sm:text-[10px] uppercase tracking-wider text-slate-400 font-semibold flex max-sm:flex-col max-sm:items-start items-center sm:gap-1.5">
-                <span>{asset === 'NAS100' ? 'NAS100 · NQ=F' : 'XAU/USD · PAXG'}</span>
+                <span>XAU/USD · GOLD</span>
                 {feedLoading && <span className="text-[#00E676]">· {t.connecting}</span>}
               </div>
               <div className="flex flex-wrap justify-end items-baseline gap-x-2">
@@ -3569,34 +3547,6 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
           </div>
 
           <div className="aurix-actions flex flex-wrap items-center gap-1.5 sm:gap-2">
-            {/* XAU/USD | NAS100 Asset Switcher */}
-            {feedMode !== 'demo' && (
-              <div className="inline-flex p-0.5 rounded-lg bg-[#0B0F14] border border-[#1E293B]" aria-label="Asset switcher">
-                <button
-                  type="button"
-                  onClick={() => setAsset('XAUUSD')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
-                    asset === 'XAUUSD'
-                      ? 'bg-[#00E676] text-[#05070A]'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  XAU/USD
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAsset('NAS100')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
-                    asset === 'NAS100'
-                      ? 'bg-[#00E676] text-[#05070A]'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  NAS100
-                </button>
-              </div>
-            )}
-
             {/* BM | EN Language Switcher */}
             <div className="inline-flex p-0.5 rounded-lg bg-[#0B0F14] border border-[#1E293B]" aria-label="Language switcher">
               <button
@@ -4480,7 +4430,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               showEma={showEma}
               onToggleEma={() => setShowEma((v) => !v)}
               lang={lang}
-              tvSymbol={asset === 'NAS100' ? 'PEPPERSTONE:NAS100' : 'PEPPERSTONE:XAUUSD'}
+              tvSymbol="PEPPERSTONE:XAUUSD"
               assetLabel={asset}
               htfCandles={snapshot.candlesByTf.H1}
               useXauMaster={usesXauMaster(config)}
@@ -5852,7 +5802,7 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
               </div>
             </div>
 
-            {/* PIPS & P/L CALCULATOR (XAU/USD & NAS100 · Cent / Standard) */}
+            {/* PIPS & P/L CALCULATOR (XAU/USD · Cent / Standard) */}
             {(() => {
               const lotVal = Number.parseFloat(pipCalcLot);
               const entryVal = Number.parseFloat(pipCalcEntry);
@@ -5865,9 +5815,8 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                 Number.isFinite(exitVal) &&
                 exitVal > 0;
               const priceDiff = valid ? (pipCalcSide === 'BUY' ? exitVal - entryVal : entryVal - exitVal) : 0;
-              const isNas = asset === 'NAS100';
-              const pips = isNas ? priceDiff : priceDiff * 10;
-              const rawContractValue = isNas ? priceDiff * lotVal * 1 : priceDiff * lotVal * 100;
+              const pips = priceDiff * 10;
+              const rawContractValue = priceDiff * lotVal * 100;
               const isCent = lotAccountMode === 'cent';
               const pnlCent = isCent ? rawContractValue : rawContractValue * 100;
               const pnlUsd = isCent ? rawContractValue / 100 : rawContractValue;
@@ -5899,8 +5848,8 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                       <Calculator className="w-4 h-4 text-[#00E676]" />
                       <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-white">
                         {lang === 'en'
-                          ? `PIPS & P/L CALCULATOR (${asset === 'NAS100' ? 'NAS100' : 'XAU/USD'})`
-                          : `KALKULATOR PIPS & UNTUNG/RUGI (${asset === 'NAS100' ? 'NAS100' : 'XAU/USD'})`}
+                          ? 'PIPS & P/L CALCULATOR (XAU/USD)'
+                          : 'KALKULATOR PIPS & UNTUNG/RUGI (XAU/USD)'}
                       </h3>
                     </div>
 
@@ -6007,10 +5956,10 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                     <div className="flex flex-wrap items-center gap-4 font-mono">
                       <div>
                         <div className="text-[10px] uppercase text-slate-500">
-                          {isNas ? 'Points' : 'Pips'}
+                          Pips
                         </div>
                         <div className={`text-sm font-black ${!valid ? 'text-slate-500' : isWin ? 'text-[#00E676]' : 'text-rose-400'}`}>
-                          {valid ? `${pips >= 0 ? '+' : ''}${pips.toFixed(1)} ${isNas ? 'pts' : 'pips'}` : '—'}
+                          {valid ? `${pips >= 0 ? '+' : ''}${pips.toFixed(1)} pips` : '—'}
                         </div>
                       </div>
 
@@ -6793,8 +6742,8 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
 
                 <p className="text-[11px] text-slate-400 leading-relaxed">
                   {lang === 'en'
-                    ? '1-click automatic setup: receives XAU/USD, NAS100 & your Custom Price Alerts 24/7 even when the phone screen is locked — no manual JSON or GitHub Secrets needed.'
-                    : 'Tetapan automatik 1-klik: terima isyarat XAU/USD, NAS100 & Amaran Harga anda 24/7 walaupun skrin telefon dikunci — tanpa perlu salin JSON secara manual.'}
+                    ? '1-click automatic setup: receives XAU/USD signals & your Custom Price Alerts 24/7 even when the phone screen is locked — no manual JSON or GitHub Secrets needed.'
+                    : 'Tetapan automatik 1-klik: terima isyarat XAU/USD & Amaran Harga anda 24/7 walaupun skrin telefon dikunci — tanpa perlu salin JSON secara manual.'}
                 </p>
 
                 <div className="flex flex-wrap gap-2">
@@ -6855,8 +6804,8 @@ function Dashboard({live, feedMode, setFeedMode, asset, setAsset}: {
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-bold text-white">
                     {lang === 'en'
-                      ? `Custom ${asset === 'NAS100' ? 'NAS100' : 'XAU/USD'} Price Alerts (24/7)`
-                      : `Amaran Harga ${asset === 'NAS100' ? 'NAS100' : 'XAU/USD'} Tersuai (24/7)`}
+                      ? 'Custom XAU/USD Price Alerts (24/7)'
+                      : 'Amaran Harga XAU/USD Tersuai (24/7)'}
                   </div>
                   <span className="text-[11px] font-mono text-slate-400">
                     Spot: <strong className="text-[#00E676]">{snapshot.lastPrice.toFixed(2)}</strong>

@@ -245,7 +245,7 @@ test('weekend and admin-paused VETO: blocks XAUUSD on Saturday/Sunday and when p
   assert.equal(paused.agents.find((a) => a.id === 'volatility').metric, 'PAUSED');
 });
 
-test('Off-Session VETO: blocks XAUUSD outside Killzones (e.g. 13:00 MYT) while NAS100 stays CAUTION', () => {
+test('Off-Session VETO: blocks XAUUSD outside Killzones (e.g. 13:00 MYT)', () => {
   // Tuesday 2026-04-14 13:00 MYT (between Asia 08-11 and London 15-18)
   const offSessionMs = mytMs(2026, 4, 14, 13, 0);
   const xau = evaluateAgentCouncil({
@@ -258,16 +258,6 @@ test('Off-Session VETO: blocks XAUUSD outside Killzones (e.g. 13:00 MYT) while N
   assert.equal(xau.decision, 'VETO');
   assert.deepEqual(xau.vetoedBy, ['session']);
   assert.equal(xau.agents.find((a) => a.id === 'session').metric, 'OFF-SESSION');
-
-  const nas = evaluateAgentCouncil({
-    snapshot: makeSnapshot(offSessionMs, { symbol: 'NAS100' }),
-    ai: makeAi(),
-    newsEvents: [],
-    nowMs: offSessionMs,
-    asset: 'NAS100',
-  });
-  assert.equal(nas.decision, 'ALLOW');
-  assert.equal(nas.agents.find((a) => a.id === 'session').verdict, 'CAUTION');
 });
 
 import { advance } from '../worker/book.ts';

@@ -1,24 +1,11 @@
-import type { AIEngineResult, EngineConfig, FeedSnapshot, SignalRecord } from './engine';
+import type { AIEngineResult, FeedSnapshot, SignalRecord } from './engine';
 import type { LiveSignal } from '../worker/strategy';
 import type { EconomicRelease } from '../worker/news';
 import type { AgentCouncilResult } from './council';
 import type { M5AreaResult } from './m5AreaSignal';
 import type { DolProResult } from './dolPro';
 
-export type AssetId = 'XAUUSD' | 'NAS100';
-
-export const NAS100_CONFIG: EngineConfig = {
-  usdPerPip: 1.0,
-  zoneWidthPips: 25,
-  slPips: 60,
-  tp1Pips: 35,
-  tp2Pips: 70,
-  tp3Pips: 120,
-  beTriggerPips: 45,
-  confluenceThreshold: 60,
-  brokerOffsetUsd: 0,
-  zoneEngine: 'xauMaster',
-};
+export type AssetId = 'XAUUSD';
 
 export type SignalFeed = {
   updatedAtMs: number;

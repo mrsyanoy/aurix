@@ -226,19 +226,17 @@ function evaluateVolatilityAgent(snapshot: FeedSnapshot, nowMs: number, asset?: 
     };
   }
 
-  if (String(asset || 'XAUUSD').toUpperCase() !== 'NAS100') {
-    const mkt = getXauMarketStatus(nowMs);
-    if (!mkt.isOpen) {
-      return {
-        id: 'volatility',
-        nameBm: 'Ejen Volatiliti & Risiko',
-        nameEn: 'Volatility & Risk Agent',
-        verdict: 'VETO',
-        reasonBm: 'Pasaran XAU/USD tutup hujung minggu (Sabtu–Ahad) — tiada kecairan broker untuk entry.',
-        reasonEn: 'XAU/USD market is closed for the weekend (Sat–Sun) — no broker liquidity for entries.',
-        metric: 'CLOSED',
-      };
-    }
+  const mkt = getXauMarketStatus(nowMs);
+  if (!mkt.isOpen) {
+    return {
+      id: 'volatility',
+      nameBm: 'Ejen Volatiliti & Risiko',
+      nameEn: 'Volatility & Risk Agent',
+      verdict: 'VETO',
+      reasonBm: 'Pasaran XAU/USD tutup hujung minggu (Sabtu–Ahad) — tiada kecairan broker untuk entry.',
+      reasonEn: 'XAU/USD market is closed for the weekend (Sat–Sun) — no broker liquidity for entries.',
+      metric: 'CLOSED',
+    };
   }
 
   const myt = toMytDate(nowMs);
@@ -321,27 +319,15 @@ function evaluateSessionAgent(nowMs: number, asset?: string): CouncilAgentReport
     };
   }
 
-  // XAUUSD: strictly block Off-Session entries (backtest showed Off-Session drives the bulk of losses)
-  if (String(asset || 'XAUUSD').toUpperCase() !== 'NAS100') {
-    return {
-      id: 'session',
-      nameBm: 'Ejen Sesi Killzone',
-      nameEn: 'Killzone Session Agent',
-      verdict: 'VETO',
-      reasonBm: 'Di luar sesi Killzone MYT (Asia 08–11 · London 15–18 · NY 21–00) — entry XAUUSD disekat untuk elak overtrading luar sesi.',
-      reasonEn: 'Outside MYT Killzone windows (Asia 08–11 · London 15–18 · NY 21–00) — XAUUSD entries are blocked off-session.',
-      metric: 'OFF-SESSION',
-    };
-  }
-
+  // Strictly block Off-Session entries (backtest showed Off-Session drives the bulk of losses)
   return {
     id: 'session',
     nameBm: 'Ejen Sesi Killzone',
     nameEn: 'Killzone Session Agent',
-    verdict: 'CAUTION',
-    reasonBm: 'Di luar tetingkap Killzone MYT — kecairan lebih rendah.',
-    reasonEn: 'Outside MYT Killzone windows — lower liquidity.',
-    metric: 'Off-Session',
+    verdict: 'VETO',
+    reasonBm: 'Di luar sesi Killzone MYT (Asia 08–11 · London 15–18 · NY 21–00) — entry XAUUSD disekat untuk elak overtrading luar sesi.',
+    reasonEn: 'Outside MYT Killzone windows (Asia 08–11 · London 15–18 · NY 21–00) — XAUUSD entries are blocked off-session.',
+    metric: 'OFF-SESSION',
   };
 }
 

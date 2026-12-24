@@ -39,7 +39,7 @@ export function useLiveBook(enabled: boolean, asset: AssetId = 'XAUUSD') {
         const news = reply.news ?? last.current?.news;
         const council = reply.council ?? last.current?.council;
         const age = serverTime - feed.updatedAtMs;
-        const maxAge = asset === 'NAS100' ? 240000 : 150000;
+        const maxAge = 150000;
         if (!Number.isFinite(age) || age < 0 || age > maxAge || !snapshot || snapshot.isDemo ||
             !history || history.length !== feed.historyVersion ||
             (feed.active?.direction ?? 'WAIT') !== feed.ai.status ||

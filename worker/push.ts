@@ -10,7 +10,7 @@ export interface PushSubscriptionData {
 
 export interface ServerPriceAlert {
   id: string;
-  asset: 'XAUUSD' | 'NAS100';
+  asset: 'XAUUSD';
   condition: 'above' | 'below';
   targetPrice: number;
   triggered: boolean;
@@ -29,7 +29,6 @@ export interface StoredPushSubscriber {
 export const PUSH_SUB_PREFIX = 'pushsub:';
 export const PUSH_LAST_XAU_KEY = 'pushmeta:last_xau';
 export const PUSH_LAST_XAU_M5_KEY = 'pushmeta:last_xau_m5';
-export const PUSH_LAST_NAS_KEY = 'pushmeta:last_nas';
 
 const te = new TextEncoder();
 

@@ -150,7 +150,6 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
     xauClosedRows: number;
     xauAmbiguousRows: number;
     xauOpenRows: number;
-    nasHistoryRows: number;
     lastUpdatedMs: number | null;
     xauPrice: number | null;
   } | null>(null);
@@ -406,7 +405,6 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
           xauClosedRows: number;
           xauAmbiguousRows: number;
           xauOpenRows: number;
-          nasHistoryRows: number;
           lastUpdatedMs: number | null;
           xauPrice: number | null;
         };
@@ -425,7 +423,7 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
       if (
         mode === 'full' &&
         !window.confirm(
-          'Reset Penuh akan memadam SEMUA sejarah rekod signal lama (XAUUSD & NAS100) di Cloudflare D1 dan memuat semula data live baharu dari kosong. Access Key pelanggan TIDAK akan dipadam. Teruskan?'
+          'Reset Penuh akan memadam SEMUA sejarah rekod signal lama XAU/USD di Cloudflare D1 dan memuat semula data live baharu dari kosong. Access Key pelanggan TIDAK akan dipadam. Teruskan?'
         )
       ) {
         return;
@@ -441,7 +439,6 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
             xauClosedRows: number;
             xauAmbiguousRows: number;
             xauOpenRows: number;
-            nasHistoryRows: number;
             lastUpdatedMs: number | null;
             xauPrice: number | null;
           };
@@ -944,7 +941,7 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
                   </div>
                   {storageStats && (
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-sky-500/10 border border-sky-400/35 text-sky-200">
-                      XAU: {storageStats.xauClosedRows} rekod · Lapuk: {storageStats.xauAmbiguousRows} · NAS: {storageStats.nasHistoryRows}
+                      XAU: {storageStats.xauClosedRows} rekod · Lapuk: {storageStats.xauAmbiguousRows}
                     </span>
                   )}
                 </div>

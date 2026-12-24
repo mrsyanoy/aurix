@@ -259,10 +259,10 @@ export function buildNewsPlaybooks(input: BuildNewsPlaybooksInput): NewsPlaybook
 
   if (!Array.isArray(events) || events.length === 0) return [];
 
-  const assetCode = asset === 'NAS100' ? 'NAS100' : 'XAUUSD';
-  const assetWordEn = asset === 'NAS100' ? 'NAS100' : 'gold';
-  const assetWordBm = asset === 'NAS100' ? 'NAS100' : 'emas';
-  const pad = asset === 'NAS100' ? 45 : 12;
+  const assetCode = 'XAUUSD';
+  const assetWordEn = 'gold';
+  const assetWordBm = 'emas';
+  const pad = 12;
 
   const sellRange = formatZoneRange(
     nearestSellZone,
@@ -425,7 +425,7 @@ export function buildNewsPlaybooks(input: BuildNewsPlaybooksInput): NewsPlaybook
     }
 
     const targetZone = lean === 'BUY' ? nearestBuyZone : lean === 'SELL' ? nearestSellZone : nearestBuyZone ?? nearestSellZone;
-    const zoneThreshold = asset === 'NAS100' ? 160 : 35;
+    const zoneThreshold = 35;
     let zoneFactor: NewsConfluenceFactor;
     if (targetZone && lastPrice > 0) {
       const dist = Math.abs(lastPrice - targetZone.midpoint);
