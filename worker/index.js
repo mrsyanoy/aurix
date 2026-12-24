@@ -180,7 +180,7 @@ function sanitizeAlerts(list) {
   return out;
 }
 
-function buildSignalPushPayload(assetLabel, active, dolPro = null) {
+function buildSignalPushPayload(assetLabel, active, dolPro = null, orderflowAgent = null) {
   const grade = active.confluenceScore >= 80 ? 'A+' : active.confluenceScore >= 68 ? 'A' : 'B+';
   const zRange = `${active.zoneLow.toFixed(2)} - ${active.zoneHigh.toFixed(2)}`;
   const sniper = assetLabel === 'GOLD' && isDolSniperAligned(active.direction, dolPro);
@@ -191,9 +191,13 @@ function buildSignalPushPayload(assetLabel, active, dolPro = null) {
     assetLabel === 'GOLD' && dolPro?.target
       ? `\nDOL Target: ${dolPro.kind} ${dolPro.target.toFixed(2)} (${dolPro.grade}${sniper ? ' · SELARI' : ''})`
       : '';
+  const ofLine =
+    orderflowAgent?.metric
+      ? `\nOrderflow/AMD: ${orderflowAgent.metric} (${orderflowAgent.verdict})`
+      : '';
   return {
     title,
-    body: `ENTRY: ${active.entryPrice.toFixed(2)} | ZONE: ${zRange}\nSL: ${active.levels.slPrice.toFixed(2)} (${active.levels.slPips}p)\nTP1 (BE): ${active.levels.tp1Price.toFixed(2)}\nTP2: ${active.levels.tp2Price.toFixed(2)}${dolLine}`,
+    body: `ENTRY: ${active.entryPrice.toFixed(2)} | ZONE: ${zRange}\nSL: ${active.levels.slPrice.toFixed(2)} (${active.levels.slPips}p)\nTP1 (BE): ${active.levels.tp1Price.toFixed(2)}\nTP2: ${active.levels.tp2Price.toFixed(2)}${dolLine}${ofLine}`,
     url: './',
     tag: `aurix-${assetLabel.toLowerCase()}-signal`,
   };
@@ -262,7 +266,8 @@ async function dispatchCronPushes(env, xauFeed, now, newsEvents = [], engineCont
       if (lastId !== xauFeed.active.id) {
         await setPushMeta(env, PUSH_LAST_XAU_KEY, xauFeed.active.id);
         const dolPro = computeXauDolPro(xauFeed.snapshot, now);
-        signalPayloads.push(buildSignalPushPayload('GOLD', xauFeed.active, dolPro));
+        const ofAgent = xauCouncil?.agents?.find((a) => a.id === 'orderflow') ?? null;
+        signalPayloads.push(buildSignalPushPayload('GOLD', xauFeed.active, dolPro, ofAgent));
       }
     }
   }

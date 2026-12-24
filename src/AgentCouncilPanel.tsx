@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Activity,
   AlertTriangle,
+  BarChart3,
   CheckCircle2,
   Clock,
   Layers,
@@ -23,6 +24,7 @@ const AGENT_ICONS: Record<CouncilAgentId, React.ComponentType<{ className?: stri
   news: Newspaper,
   volatility: Activity,
   session: Clock,
+  orderflow: BarChart3,
 };
 
 function getVerdictStyles(verdict: CouncilVerdict) {
@@ -81,10 +83,10 @@ export const AgentCouncilPanel: React.FC<AgentCouncilPanelProps> = ({ council, l
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-white">
-                {isEn ? 'AURIX 5-Agent Council' : 'Majlis 5 Ejen AURIX'}
+                {isEn ? `AURIX ${council.agents.length}-Agent Council` : `Majlis ${council.agents.length} Ejen AURIX`}
               </h2>
               <span className="text-[10.5px] font-mono text-slate-400">
-                {passCount}/5 {isEn ? 'PASS' : 'LULUS'}
+                {passCount}/{council.agents.length} {isEn ? 'PASS' : 'LULUS'}
                 {cautionCount > 0 ? ` · ${cautionCount} ${isEn ? 'CAUTION' : 'AWAS'}` : ''}
                 {vetoAgents.length > 0 ? ` · ${vetoAgents.length} VETO` : ''}
               </span>
@@ -146,8 +148,8 @@ export const AgentCouncilPanel: React.FC<AgentCouncilPanelProps> = ({ council, l
         </div>
       )}
 
-      {/* 5 Specialist Agents Responsive Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+      {/* 6 Specialist Agents Responsive Grid */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5">
         {council.agents.map((agent) => {
           const Icon = AGENT_ICONS[agent.id] ?? Activity;
           const styles = getVerdictStyles(agent.verdict);

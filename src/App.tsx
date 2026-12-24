@@ -7,6 +7,7 @@ import { applyXauMasterDecision, evaluateXauMaster, resolveStructures, resolveZo
 import { evaluateM5AreaSignal } from './m5AreaSignal';
 import { evaluateDolPro, isDolSniperAligned } from './dolPro';
 import { summarizeOrderflowConfluence } from './orderflowProfile';
+import { analyzeAmdFromSnapshot } from './amd';
 import type { AssetId } from './feedTypes';
 import { useLiveBook } from './liveFeed';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
@@ -2872,6 +2873,11 @@ function Dashboard({live, feedMode, setFeedMode, asset}: {
     return summarizeOrderflowConfluence(activeTfCandles, closed, timeframe, snapshot.lastPrice, tol);
   }, [activeTfCandles, timeframe, snapshot.updatedAtMs, snapshot.lastPrice, asset]);
 
+  const amdInfo = useMemo(
+    () => analyzeAmdFromSnapshot(snapshot, snapshot.updatedAtMs),
+    [snapshot]
+  );
+
   const killzoneInfo = useMemo(() => getKillzoneStatus(snapshot.updatedAtMs), [snapshot.updatedAtMs]);
 
   const entryMarkers = useMemo<ChartEntryMarker[]>(() => {
@@ -4384,6 +4390,22 @@ function Dashboard({live, feedMode, setFeedMode, asset}: {
                   }`}
                 >
                   ● ABSORB {orderflowInfo.recentAbsorption.side} @ {orderflowInfo.recentAbsorption.price.toFixed(2)} ({orderflowInfo.recentAbsorption.zScore}σ)
+                </span>
+              )}
+              {amdInfo.phase !== 'INSUFFICIENT_DATA' && (
+                <span
+                  title={amdInfo.reasonBm}
+                  className={`px-2 py-0.5 rounded border text-[11px] font-mono ${
+                    amdInfo.phase === 'DISTRIBUTION'
+                      ? amdInfo.signal === 'BUY'
+                        ? 'bg-emerald-500/15 border-emerald-400/45 text-emerald-200'
+                        : 'bg-rose-500/15 border-rose-400/45 text-rose-200'
+                      : amdInfo.phase === 'INVALID_CHOP'
+                        ? 'bg-amber-500/15 border-amber-400/45 text-amber-200'
+                        : 'bg-violet-500/15 border-violet-400/40 text-violet-200'
+                  }`}
+                >
+                  {amdInfo.shortBadge}
                 </span>
               )}
             </div>

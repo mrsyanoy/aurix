@@ -1,4 +1,5 @@
 import {
+  TF_DURATION_MS,
   calculateATR,
   computeMTFTrends,
   getKillzoneStatus,
@@ -8,8 +9,10 @@ import {
   type FeedSnapshot,
 } from './engine.ts';
 import type { EconomicRelease } from '../worker/news.ts';
+import { summarizeOrderflowConfluence } from './orderflowProfile.ts';
+import { analyzeAmdFromSnapshot } from './amd.ts';
 
-export type CouncilAgentId = 'structure' | 'trend' | 'news' | 'volatility' | 'session';
+export type CouncilAgentId = 'structure' | 'trend' | 'news' | 'volatility' | 'session' | 'orderflow';
 export type CouncilVerdict = 'PASS' | 'CAUTION' | 'VETO';
 
 export interface CouncilAgentReport {
@@ -331,6 +334,103 @@ function evaluateSessionAgent(nowMs: number, asset?: string): CouncilAgentReport
   };
 }
 
+function evaluateOrderflowAmdAgent(
+  snapshot: FeedSnapshot,
+  ai: AIEngineResult,
+  nowMs: number,
+): CouncilAgentReport {
+  const m5 = snapshot.candlesByTf?.M5 ?? [];
+  const closedM5 = m5.filter((c) => c.time + TF_DURATION_MS.M5 <= nowMs);
+  const of = summarizeOrderflowConfluence(m5, closedM5, 'M5', snapshot.lastPrice, 1.5);
+  const amd = analyzeAmdFromSnapshot(snapshot, nowMs);
+  const dir = ai.status === 'BUY' || ai.status === 'SELL' ? ai.status : ai.candidateDirection;
+
+  const pocPx = of.atActiveHvn?.pocPrice ?? of.atActiveHvn?.midpoint ?? of.hvn.nearestActivePoc?.pocPrice ?? of.hvn.nearestActivePoc?.midpoint ?? null;
+  const pocTag = of.atActiveHvn
+    ? `Zon HVN ${pocPx?.toFixed(1)}`
+    : pocPx !== null
+      ? `POC ${pocPx.toFixed(1)}`
+      : 'HVN Scan';
+  const metric = `${pocTag} · ${amd.shortBadge}`;
+
+  // 1. Choppy Asia sweep on both sides -> CAUTION
+  if (amd.phase === 'INVALID_CHOP') {
+    return {
+      id: 'orderflow',
+      nameBm: 'Ejen Orderflow & AMD',
+      nameEn: 'Orderflow & AMD Agent',
+      verdict: 'CAUTION',
+      reasonBm: `${amd.reasonBm} Pantau zon ${pocTag} sebelum entry penuh.`,
+      reasonEn: `${amd.reasonEn} Watch ${pocTag} before full size.`,
+      metric,
+    };
+  }
+
+  // 2. Opposing heavy wick absorption -> CAUTION
+  if (of.recentAbsorption && (dir === 'BUY' || dir === 'SELL') && of.recentAbsorption.side !== dir) {
+    return {
+      id: 'orderflow',
+      nameBm: 'Ejen Orderflow & AMD',
+      nameEn: 'Orderflow & AMD Agent',
+      verdict: 'CAUTION',
+      reasonBm: `Amaran: Serapan volume lawan arah (● Absorb ${of.recentAbsorption.side} @ ${of.recentAbsorption.price.toFixed(2)}, ${of.recentAbsorption.zScore}σ) dikesan.`,
+      reasonEn: `Caution: Opposing heavy absorption (● Absorb ${of.recentAbsorption.side} @ ${of.recentAbsorption.price.toFixed(2)}, ${of.recentAbsorption.zScore}σ) detected.`,
+      metric: `● ABSORB ${of.recentAbsorption.side} · ${amd.shortBadge}`,
+    };
+  }
+
+  // 3. Opposing confirmed AMD Distribution -> CAUTION
+  if (amd.phase === 'DISTRIBUTION' && (dir === 'BUY' || dir === 'SELL') && amd.signal !== dir) {
+    return {
+      id: 'orderflow',
+      nameBm: 'Ejen Orderflow & AMD',
+      nameEn: 'Orderflow & AMD Agent',
+      verdict: 'CAUTION',
+      reasonBm: `Fasa AMD Distribution (${amd.signal}) bertentangan dengan bias ${dir}. Pertimbang saiz lot lebih kecil.`,
+      reasonEn: `AMD Distribution (${amd.signal}) opposes ${dir} bias. Consider reduced lot size.`,
+      metric,
+    };
+  }
+
+  // 4. High-conviction alignment (at active HVN/POC, aligned Absorption, or aligned AMD Distribution) -> PASS
+  const alignedSignals: string[] = [];
+  const alignedSignalsEn: string[] = [];
+  if (of.atActiveHvn) {
+    alignedSignals.push(`harga di zon ${of.atActiveHvn.isPoc ? 'POC' : 'HVN'} aktif (${pocPx?.toFixed(2)})`);
+    alignedSignalsEn.push(`price at active ${of.atActiveHvn.isPoc ? 'POC' : 'HVN'} (${pocPx?.toFixed(2)})`);
+  }
+  if (of.recentAbsorption && of.recentAbsorption.side === dir) {
+    alignedSignals.push(`● Absorb ${of.recentAbsorption.side} (${of.recentAbsorption.zScore}σ)`);
+    alignedSignalsEn.push(`● Absorb ${of.recentAbsorption.side} (${of.recentAbsorption.zScore}σ)`);
+  }
+  if (amd.phase === 'DISTRIBUTION' && amd.signal === dir) {
+    alignedSignals.push(`AMD Distribution ${amd.signal} sah`);
+    alignedSignalsEn.push(`AMD Distribution ${amd.signal} confirmed`);
+  }
+
+  if (alignedSignals.length > 0) {
+    return {
+      id: 'orderflow',
+      nameBm: 'Ejen Orderflow & AMD',
+      nameEn: 'Orderflow & AMD Agent',
+      verdict: 'PASS',
+      reasonBm: `Konfluens institusi: ${alignedSignals.join(' + ')}.`,
+      reasonEn: `Institutional confluence: ${alignedSignalsEn.join(' + ')}.`,
+      metric: of.recentAbsorption ? `● ABSORB ${of.recentAbsorption.side} · ${amd.shortBadge}` : metric,
+    };
+  }
+
+  return {
+    id: 'orderflow',
+    nameBm: 'Ejen Orderflow & AMD',
+    nameEn: 'Orderflow & AMD Agent',
+    verdict: 'PASS',
+    reasonBm: `${amd.reasonBm}${pocPx !== null ? ` POC aktif terdekat: ${pocPx.toFixed(2)}.` : ''}`,
+    reasonEn: `${amd.reasonEn}${pocPx !== null ? ` Nearest active POC: ${pocPx.toFixed(2)}.` : ''}`,
+    metric,
+  };
+}
+
 export function evaluateAgentCouncil({
   snapshot,
   ai,
@@ -344,8 +444,10 @@ export function evaluateAgentCouncil({
     evaluateNewsAgent(newsEvents, nowMs),
     evaluateVolatilityAgent(snapshot, nowMs, asset),
     evaluateSessionAgent(nowMs, asset),
+    evaluateOrderflowAmdAgent(snapshot, ai, nowMs),
   ];
 
+  const totalAgents = agents.length;
   const vetoedBy = agents.filter((a) => a.verdict === 'VETO').map((a) => a.id);
   const decision: 'ALLOW' | 'VETO' = vetoedBy.length > 0 ? 'VETO' : 'ALLOW';
   const passCount = agents.filter((a) => a.verdict === 'PASS').length;
@@ -366,11 +468,11 @@ export function evaluateAgentCouncil({
     headlineBm = `VETO — Entry disekat oleh ${vetoNamesBm}.`;
     headlineEn = `VETO — Entry blocked by ${vetoNamesEn}.`;
   } else if (cautionCount > 0) {
-    headlineBm = `ALLOW (${passCount}/5 PASS · ${cautionCount} amaran) — Tiada veto, pantau syarat berhati-hati.`;
-    headlineEn = `ALLOW (${passCount}/5 PASS · ${cautionCount} caution) — No veto, monitor caution flags.`;
+    headlineBm = `ALLOW (${passCount}/${totalAgents} PASS · ${cautionCount} amaran) — Tiada veto, pantau syarat berhati-hati.`;
+    headlineEn = `ALLOW (${passCount}/${totalAgents} PASS · ${cautionCount} caution) — No veto, monitor caution flags.`;
   } else {
-    headlineBm = 'ALLOW (5/5 PASS) — Semua ejen majlis sebulat suara menyokong keadaan pasaran.';
-    headlineEn = 'ALLOW (5/5 PASS) — All council agents unanimously clear market conditions.';
+    headlineBm = `ALLOW (${totalAgents}/${totalAgents} PASS) — Semua ejen majlis sebulat suara menyokong keadaan pasaran.`;
+    headlineEn = `ALLOW (${totalAgents}/${totalAgents} PASS) — All council agents unanimously clear market conditions.`;
   }
 
   return {

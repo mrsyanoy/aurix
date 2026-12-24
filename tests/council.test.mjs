@@ -86,7 +86,7 @@ function makeAi(overrides = {}) {
 // Tuesday 2026-04-14 16:00 MYT (London Killzone, non-Monday)
 const NORMAL_TUESDAY_LONDON_MS = mytMs(2026, 4, 14, 16, 0);
 
-test('normal ALLOW case: all 5 agents PASS during London Killzone with aligned MTF and no news', () => {
+test('normal ALLOW case: all 6 agents PASS during London Killzone with aligned MTF and no news', () => {
   const result = evaluateAgentCouncil({
     snapshot: makeSnapshot(NORMAL_TUESDAY_LONDON_MS),
     ai: makeAi(),
@@ -98,7 +98,7 @@ test('normal ALLOW case: all 5 agents PASS during London Killzone with aligned M
   assert.equal(result.decision, 'ALLOW');
   assert.deepEqual(result.vetoedBy, []);
   assert.equal(result.evaluatedAtMs, NORMAL_TUESDAY_LONDON_MS);
-  assert.equal(result.agents.length, 5);
+  assert.equal(result.agents.length, 6);
   for (const agent of result.agents) {
     assert.equal(agent.verdict, 'PASS', `expected ${agent.id} to PASS, got ${agent.verdict}`);
   }
