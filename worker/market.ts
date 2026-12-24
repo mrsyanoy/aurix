@@ -149,7 +149,8 @@ export async function marketSnapshot(end: number, fixedBasis?: number): Promise<
   const candlesByTf = {} as FeedSnapshot['candlesByTf'];
   await Promise.all(frames.map(async tf => {
     const step = TF_DURATION_MS[tf];
-    candlesByTf[tf] = await bars(BINANCE_INTERVAL_MAP[tf], step, end - end % step, tf === 'H4' ? 80 : 140);
+    const barCount = tf === 'H4' ? 80 : tf === 'M5' ? 240 : 140;
+    candlesByTf[tf] = await bars(BINANCE_INTERVAL_MAP[tf], step, end - end % step, barCount);
   }));
   const last = candlesByTf.M5.at(-1)!;
   let basis = fixedBasis;

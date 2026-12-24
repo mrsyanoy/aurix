@@ -6,8 +6,8 @@
 //   - ALLOWED_ORIGIN (defaults to "*")
 
 import { readFeed, tick } from './book.ts';
-import { d1KvGet, d1KvPut } from './d1kv.ts';
-import { isNasdaqReady, readNasdaqFeed, tickNasdaq } from './nasdaq.ts';
+import { d1KvDelete, d1KvGet, d1KvPut } from './d1kv.ts';
+import { isNasdaqReady, readNasdaqFeed, resetNasdaqStorage, tickNasdaq } from './nasdaq.ts';
 import { economicCalendar } from './news.ts';
 import { evaluateAgentCouncil } from '../src/council.ts';
 import { TF_DURATION_MS, getKillzoneStatus, getXauMarketStatus, isXauMarketOpen } from '../src/engine.ts';
@@ -357,9 +357,64 @@ async function dispatchCronPushes(env, xauFeed, nasFeed, now, newsEvents = [], e
   }
 }
 
+async function readStorageStats(env) {
+  let xauClosedRows = 0;
+  let xauAmbiguousRows = 0;
+  let xauOpenRows = 0;
+  let lastUpdatedMs = null;
+  let xauPrice = null;
+  if (env.SIGNALS) {
+    const [countsRes, stateRes] = await env.SIGNALS.batch([
+      env.SIGNALS.prepare('SELECT state, COUNT(*) AS n FROM signal_log GROUP BY state'),
+      env.SIGNALS.prepare('SELECT payload FROM signal_state WHERE id=1'),
+    ]).catch(() => [{ results: [] }, { results: [] }]);
+    for (const r of countsRes?.results || []) {
+      const n = Number(r.n || 0);
+      if (r.state === 'closed') xauClosedRows = n;
+      else if (r.state === 'ambiguous') xauAmbiguousRows = n;
+      else if (r.state === 'open') xauOpenRows = n;
+    }
+    const st = stateRes?.results?.[0];
+    if (st?.payload) {
+      try {
+        const parsed = JSON.parse(st.payload);
+        lastUpdatedMs = Number(parsed?.updatedAtMs || 0) || null;
+        xauPrice = Number(parsed?.snapshot?.lastPrice || 0) || null;
+      } catch {
+        // ignore malformed state
+      }
+    }
+  }
+  let nasHistoryRows = 0;
+  if (env.SIGNALS) {
+    const nasHistRaw = await d1KvGet(env.SIGNALS, 'asset:NAS100:history').catch(() => null);
+    if (nasHistRaw) {
+      try {
+        nasHistoryRows = JSON.parse(nasHistRaw).length || 0;
+      } catch {
+        nasHistoryRows = 0;
+      }
+    }
+  }
+  return {
+    xauClosedRows,
+    xauAmbiguousRows,
+    xauOpenRows,
+    nasHistoryRows,
+    lastUpdatedMs,
+    xauPrice,
+  };
+}
+
 export default {
   async scheduled(_controller, env) {
     const now = Date.now();
+    // Auto-prune dead ambiguous rows once per hour so D1 never accumulates clutter
+    if (env.SIGNALS && Math.floor(now / 60_000) % 60 === 0) {
+      await env.SIGNALS.batch([
+        env.SIGNALS.prepare("DELETE FROM signal_log WHERE state = 'ambiguous'"),
+      ]).catch(() => {});
+    }
     const cal = await economicCalendar(env, now).catch(() => ({ events: [] }));
     const newsEvents = Array.isArray(cal?.events) ? cal.events : [];
     const makeVetoCheck = (asset) => (snapshot, ai, ts) => {
@@ -715,6 +770,129 @@ export default {
       }
       const control = await readEngineControl(env);
       return jsonResp({ ok: true, control, xauMarket, serverTime: now }, 200, request, env);
+    }
+
+    // 2c. Admin Cloudflare Storage Reset & Instant Live Re-Sync (preserves customer Access Keys!)
+    if (path === '/admin/reset') {
+      const auth = checkAdmin(body, request, env);
+      if (!auth.ok) return jsonResp({ ok: false, error: auth.error }, 401, request, env);
+      if (!env.SIGNALS) {
+        return jsonResp({ ok: false, error: 'D1 database SIGNALS belum disambungkan.' }, 500, request, env);
+      }
+
+      if (body.action === 'stats') {
+        const stats = await readStorageStats(env);
+        return jsonResp({ ok: true, stats, serverTime: now }, 200, request, env);
+      }
+
+      const mode = body.mode === 'full' ? 'full' : 'refresh';
+      const before = await readStorageStats(env);
+
+      if (mode === 'full') {
+        // Full signal wipe + fresh re-fetch (customer Access Keys & Push devices remain untouched)
+        await env.SIGNALS.batch([
+          env.SIGNALS.prepare('DELETE FROM signal_log'),
+          env.SIGNALS.prepare('UPDATE signal_state SET revision = revision + 1, payload = NULL WHERE id = 1'),
+        ]);
+        await resetNasdaqStorage(env.ACCESS_KEYS, env.SIGNALS, true);
+        for (const k of [PUSH_LAST_XAU_KEY, PUSH_LAST_NAS_KEY, PUSH_LAST_XAU_M5_KEY]) {
+          await d1KvDelete(env.SIGNALS, k).catch(() => {});
+          if (env.ACCESS_KEYS) await env.ACCESS_KEYS.delete(k).catch(() => {});
+        }
+      } else {
+        // Refresh mode: purge ambiguous clutter, cap closed history <= 300, reset stale snapshot/cooldown, keep closed history & active trade
+        const stRow = await env.SIGNALS.prepare('SELECT revision, payload FROM signal_state WHERE id=1')
+          .first()
+          .catch(() => null);
+        let prevFeed = null;
+        if (stRow?.payload) {
+          try {
+            prevFeed = JSON.parse(stRow.payload);
+          } catch {
+            prevFeed = null;
+          }
+        }
+        const hasActive = Boolean(prevFeed?.active?.id);
+        const pruneStmts = [
+          env.SIGNALS.prepare("DELETE FROM signal_log WHERE state = 'ambiguous'"),
+          ...(hasActive ? [] : [env.SIGNALS.prepare("DELETE FROM signal_log WHERE state = 'open'")]),
+          env.SIGNALS.prepare(
+            `DELETE FROM signal_log WHERE state = 'closed' AND id NOT IN (
+               SELECT id FROM signal_log WHERE state = 'closed' ORDER BY issued_ms DESC LIMIT 300
+             )`
+          ),
+        ];
+        await env.SIGNALS.batch(pruneStmts);
+
+        const closedRow = await env.SIGNALS.prepare(
+          "SELECT COUNT(*) AS n FROM signal_log WHERE state = 'closed'"
+        ).first();
+        const exactClosedCount = Number(closedRow?.n || 0);
+
+        if (prevFeed) {
+          const cleanedFeed = {
+            ...prevFeed,
+            updatedAtMs: 0,
+            evaluatedMs: hasActive ? prevFeed.evaluatedMs : 0,
+            historyVersion: exactClosedCount,
+            ambiguous: 0,
+            consecutiveLosses: 0,
+            cooldownUntilMs: 0,
+          };
+          await env.SIGNALS.batch([
+            env.SIGNALS.prepare(
+              'UPDATE signal_state SET revision = revision + 1, payload = ? WHERE id = 1'
+            ).bind(JSON.stringify(cleanedFeed)),
+          ]);
+        } else {
+          await env.SIGNALS.batch([
+            env.SIGNALS.prepare(
+              'UPDATE signal_state SET revision = revision + 1, payload = NULL WHERE id = 1'
+            ),
+          ]);
+        }
+        await resetNasdaqStorage(env.ACCESS_KEYS, env.SIGNALS, false);
+      }
+
+      // Immediately pull fresh live market candles & prices right now so there is 0 delay
+      const cal = await economicCalendar(env, now).catch(() => ({ events: [] }));
+      const newsEvents = Array.isArray(cal?.events) ? cal.events : [];
+      const makeVetoCheck = (asset) => (snapshot, ai, ts) => {
+        const res = evaluateAgentCouncil({ snapshot, ai, newsEvents, nowMs: ts, asset });
+        return res.decision === 'VETO' ? { vetoed: true, reason: res.headlineBm } : { vetoed: false };
+      };
+      const control = await readEngineControl(env);
+
+      let xauSyncErr = null;
+      if (body.skipLiveTick !== true) {
+        await tick(env.SIGNALS, now, undefined, makeVetoCheck('XAUUSD'), undefined, control).catch((err) => {
+          xauSyncErr = err instanceof Error ? err.message : String(err);
+        });
+        if (env.ACCESS_KEYS) {
+          await tickNasdaq(env.ACCESS_KEYS, now, makeVetoCheck('NAS100'), control, env.SIGNALS).catch(() => null);
+        }
+      }
+
+      const after = await readStorageStats(env);
+      const removedRows =
+        before.xauAmbiguousRows -
+        after.xauAmbiguousRows +
+        Math.max(0, before.xauClosedRows - after.xauClosedRows);
+
+      return jsonResp(
+        {
+          ok: true,
+          mode,
+          removedRows,
+          before,
+          after,
+          xauSyncErr,
+          serverTime: now,
+        },
+        200,
+        request,
+        env
+      );
     }
 
     // 3. Admin create key (default 14 days = 2 weeks)

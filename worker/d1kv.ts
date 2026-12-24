@@ -24,3 +24,10 @@ export async function d1KvPut(db: D1Database, key: string, value: string): Promi
       .bind(key, value),
   ]);
 }
+
+export async function d1KvDelete(db: D1Database, key: string): Promise<void> {
+  await ensureAppKv(db);
+  await db.batch([
+    db.prepare('DELETE FROM app_kv WHERE k = ?').bind(key),
+  ]);
+}

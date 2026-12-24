@@ -144,6 +144,16 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
   const [engineReasonInput, setEngineReasonInput] = useState<string>('');
   const [xauMarketInfo, setXauMarketInfo] = useState<{ isOpen: boolean; reasonBm: string } | null>(null);
   const [engineBusy, setEngineBusy] = useState<boolean>(false);
+  const [resetBusy, setResetBusy] = useState<'none' | 'refresh' | 'full'>('none');
+  const [quickSyncBanner, setQuickSyncBanner] = useState<string | null>(null);
+  const [storageStats, setStorageStats] = useState<{
+    xauClosedRows: number;
+    xauAmbiguousRows: number;
+    xauOpenRows: number;
+    nasHistoryRows: number;
+    lastUpdatedMs: number | null;
+    xauPrice: number | null;
+  } | null>(null);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'UNUSED' | 'EXPIRED' | 'REVOKED'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
@@ -387,12 +397,87 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
     }
   };
 
+  const fetchStorageStats = useCallback(async () => {
+    if (!adminKeyValue) return;
+    try {
+      const res = await apiPost<{
+        ok: boolean;
+        stats?: {
+          xauClosedRows: number;
+          xauAmbiguousRows: number;
+          xauOpenRows: number;
+          nasHistoryRows: number;
+          lastUpdatedMs: number | null;
+          xauPrice: number | null;
+        };
+      }>('/admin/reset', { adminKey: adminKeyValue, action: 'stats' });
+      if (res.ok && res.stats) {
+        setStorageStats(res.stats);
+      }
+    } catch {
+      // Ignore transient stat read error
+    }
+  }, [adminKeyValue]);
+
+  const handleResetCloudflare = useCallback(
+    async (mode: 'refresh' | 'full') => {
+      if (!adminKeyValue) return;
+      if (
+        mode === 'full' &&
+        !window.confirm(
+          'Reset Penuh akan memadam SEMUA sejarah rekod signal lama (XAUUSD & NAS100) di Cloudflare D1 dan memuat semula data live baharu dari kosong. Access Key pelanggan TIDAK akan dipadam. Teruskan?'
+        )
+      ) {
+        return;
+      }
+      setResetBusy(mode);
+      setAdminErr(null);
+      try {
+        const res = await apiPost<{
+          ok: boolean;
+          mode?: string;
+          removedRows?: number;
+          after?: {
+            xauClosedRows: number;
+            xauAmbiguousRows: number;
+            xauOpenRows: number;
+            nasHistoryRows: number;
+            lastUpdatedMs: number | null;
+            xauPrice: number | null;
+          };
+          xauSyncErr?: string | null;
+          error?: string;
+        }>('/admin/reset', { adminKey: adminKeyValue, mode });
+        if (res.ok) {
+          if (res.after) setStorageStats(res.after);
+          window.dispatchEvent(new CustomEvent('aurix-force-refresh'));
+          const pxTxt = res.after?.xauPrice ? ` · XAU Live $${res.after.xauPrice.toFixed(2)}` : '';
+          const msg =
+            mode === 'full'
+              ? `Reset Penuh selesai! Rekod signal dikosongkan & data live dimuat semula${pxTxt}.`
+              : `Cache Cloudflare dibersihkan (${res.removedRows ?? 0} rekod lapuk dipadam) & data live disegarkan${pxTxt}.`;
+          showTempToast(msg);
+          setQuickSyncBanner(msg);
+          window.setTimeout(() => setQuickSyncBanner((prev) => (prev === msg ? null : prev)), 4500);
+        } else {
+          setAdminErr(res.error || 'Gagal reset data Cloudflare.');
+        }
+      } catch {
+        setAdminErr('Ralat sambungan semasa reset data Cloudflare.');
+      } finally {
+        setResetBusy('none');
+      }
+    },
+    [adminKeyValue, showTempToast]
+  );
+
   useEffect(() => {
     if (role === 'admin' && showAdminModal) {
       fetchAdminKeys();
       fetchEngineControl();
+      fetchStorageStats();
     }
-  }, [role, showAdminModal, fetchAdminKeys, fetchEngineControl]);
+  }, [role, showAdminModal, fetchAdminKeys, fetchEngineControl, fetchStorageStats]);
 
   const handleCreateKey = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -693,6 +778,17 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
             <span className="text-slate-600">|</span>
             <button
               type="button"
+              disabled={resetBusy !== 'none'}
+              onClick={() => handleResetCloudflare('refresh')}
+              title="Padam cache lapuk Cloudflare & muat semula harga/carta live sekarang"
+              className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-200 font-semibold disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${resetBusy !== 'none' ? 'animate-spin' : ''}`} />
+              <span>{resetBusy !== 'none' ? 'Reset...' : 'Reset Data'}</span>
+            </button>
+            <span className="text-slate-600">|</span>
+            <button
+              type="button"
               onClick={handleLogout}
               title="Log keluar Admin"
               className="inline-flex items-center gap-1 text-slate-400 hover:text-rose-400 cursor-pointer"
@@ -727,7 +823,15 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
     <>
       <SignalSource.Provider value={readSignals}>
         <PushApiContext.Provider value={postPush}>
-          <SessionControls.Provider value={controls}>{children}</SessionControls.Provider>
+          <SessionControls.Provider value={controls}>
+            {quickSyncBanner && !showAdminModal && (
+              <div className="fixed bottom-4 right-4 z-50 max-w-sm rounded-xl bg-[#0B0F14]/95 border border-[#00E676]/50 px-3.5 py-2.5 text-xs font-semibold text-[#00E676] shadow-2xl flex items-center gap-2 backdrop-blur-md">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{quickSyncBanner}</span>
+              </div>
+            )}
+            {children}
+          </SessionControls.Provider>
         </PushApiContext.Provider>
       </SignalSource.Provider>
 
@@ -827,6 +931,46 @@ export const AccessGate: React.FC<{ children: React.ReactNode }> = ({ children }
                       : enginePaused
                         ? 'Hidupkan Enjin (ON)'
                         : 'Matikan Enjin (OFF)'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Cloudflare Storage Reset & Instant Live Re-Sync Card */}
+              <div className="bg-[#080B0F] border border-sky-500/35 rounded-xl p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <RefreshCw className={`w-4 h-4 text-sky-400 ${resetBusy !== 'none' ? 'animate-spin' : ''}`} />
+                    <span className="text-xs font-bold text-white">Reset &amp; Segarkan Data Cloudflare (D1 / Cache)</span>
+                  </div>
+                  {storageStats && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-sky-500/10 border border-sky-400/35 text-sky-200">
+                      XAU: {storageStats.xauClosedRows} rekod · Lapuk: {storageStats.xauAmbiguousRows} · NAS: {storageStats.nasHistoryRows}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  Jika carta atau signal terasa lambat / tersangkut, klik <strong>Reset Cache &amp; Muat Semula Live</strong> untuk memadam cache lapuk dan menarik semula harga &amp; lilin terkini serta-merta. Access Key pelanggan kekal selamat.
+                </p>
+                <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={resetBusy !== 'none'}
+                    onClick={() => handleResetCloudflare('refresh')}
+                    className="flex-1 px-3.5 py-2 rounded-lg text-xs font-extrabold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-1.5 bg-sky-500 text-[#05070A] hover:brightness-110"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${resetBusy === 'refresh' ? 'animate-spin' : ''}`} />
+                    {resetBusy === 'refresh'
+                      ? 'Sedang Reset & Tarik Data Live...'
+                      : 'Reset Cache & Muat Semula Live'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resetBusy !== 'none'}
+                    onClick={() => handleResetCloudflare('full')}
+                    className="px-3 py-2 rounded-lg text-xs font-bold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-1.5 bg-rose-500/15 text-rose-300 border border-rose-500/45 hover:bg-rose-500/25"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {resetBusy === 'full' ? 'Memadam...' : 'Reset Penuh (Kosongkan Sejarah)'}
                   </button>
                 </div>
               </div>

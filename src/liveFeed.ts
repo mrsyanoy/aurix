@@ -65,14 +65,21 @@ export function useLiveBook(enabled: boolean, asset: AssetId = 'XAUUSD') {
         void sync();
       }
     };
+    const forceRefresh = () => {
+      last.current = undefined;
+      setState({failed:false});
+      void sync();
+    };
     document.addEventListener('visibilitychange', resume);
     window.addEventListener('online', resume);
+    window.addEventListener('aurix-force-refresh', forceRefresh);
     return () => {
       done = true;
       controller?.abort();
       clearInterval(timer);
       document.removeEventListener('visibilitychange', resume);
       window.removeEventListener('online', resume);
+      window.removeEventListener('aurix-force-refresh', forceRefresh);
     };
   }, [read, enabled, asset, revision]);
   return {...state, loading, refresh};

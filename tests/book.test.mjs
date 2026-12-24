@@ -246,3 +246,68 @@ test('tick defaults to THIRD_EYE_M5_CONFIG and keeps legacy non-retest fixtures 
   assert.equal(feed.ai.status, 'WAIT');
   assert.match(feed.ai.biasSummary, /Third Eye M5/);
 });
+
+test('intra-M5 1m refresh updates live lastPrice and forming M5 candle without 5m freeze', async () => {
+  const db = makeDB();
+  const liveLikeMarket = {
+    marketSnapshot: async t => snapshot(1, 10, t),
+    bars: async (_tf, period, until, n) =>
+      Array.from({ length: n }, (_, i) => ({
+        time: until - (n - i) * period,
+        open: 2320,
+        high: 2326,
+        low: 2319,
+        close: 2325,
+        volume: 42,
+      })),
+  };
+  await tick(db, closeMs, liveLikeMarket);
+  await tick(db, closeMs + 2 * minute, liveLikeMarket);
+  const { feed } = await readFeed(db);
+  assert.equal(feed.snapshot.updatedAtMs, closeMs + 2 * minute);
+  assert.equal(feed.snapshot.lastPrice, 2335); // 2325 + basis 10
+  const lastM5 = feed.snapshot.candlesByTf.M5.at(-1);
+  assert.equal(lastM5.time, closeMs);
+  assert.equal(lastM5.close, 2335);
+  assert.equal(lastM5.volume, 84);
+});
+
+test('/admin/reset purges ambiguous clutter in refresh mode and clears history in full mode while keeping Access Keys', async () => {
+  const env = mockEnv();
+  const admin = { adminKey: env.ADMIN_KEY };
+  const post = (body, path) => worker.fetch(request(body, path), env);
+
+  // Create a customer Access Key that must survive both refresh and full resets
+  assert.equal((await post({ ...admin, customKey: 'GOLD-KEEP-SAFE' }, '/admin/create')).status, 200);
+
+  // Produce 1 closed trade + 1 ambiguous trade
+  await tick(env.SIGNALS, closeMs, market, undefined, DEFAULT_CONFIG);
+  await tick(env.SIGNALS, closeMs + minute, market, undefined, DEFAULT_CONFIG);
+  const nextClose = closeMs + 15 * minute;
+  await tick(env.SIGNALS, nextClose + 12_000, market, undefined, DEFAULT_CONFIG);
+  await tick(env.SIGNALS, nextClose + minute, market, undefined, DEFAULT_CONFIG);
+
+  // Unauthorized reset rejected
+  assert.equal((await post({ mode: 'refresh' }, '/admin/reset')).status, 401);
+
+  const statsBefore = await (await post({ ...admin, action: 'stats' }, '/admin/reset')).json();
+  assert.equal(statsBefore.stats.xauClosedRows, 1);
+  assert.equal(statsBefore.stats.xauAmbiguousRows, 1);
+
+  // Refresh mode: deletes ambiguous row, keeps closed history & customer key
+  const refRes = await (await post({ ...admin, mode: 'refresh', skipLiveTick: true }, '/admin/reset')).json();
+  assert.equal(refRes.ok, true);
+  assert.equal(refRes.after.xauClosedRows, 1);
+  assert.equal(refRes.after.xauAmbiguousRows, 0);
+  const readAfterRefresh = await readFeed(env.SIGNALS);
+  assert.equal(readAfterRefresh.history.length, 1);
+
+  // Full mode: clears closed history too, still keeps customer Access Key intact
+  const fullRes = await (await post({ ...admin, mode: 'full', skipLiveTick: true }, '/admin/reset')).json();
+  assert.equal(fullRes.ok, true);
+  assert.equal(fullRes.after.xauClosedRows, 0);
+  assert.equal(fullRes.after.xauAmbiguousRows, 0);
+
+  const verifyKey = await (await post({ key: 'GOLD-KEEP-SAFE', deviceId: 'dev-1' }, '/verify')).json();
+  assert.equal(verifyKey.ok, true);
+});

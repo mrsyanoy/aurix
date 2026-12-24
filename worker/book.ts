@@ -6,6 +6,7 @@ import {
   evaluateM15Confluence,
   getNextKillzoneStartMs,
   getXauMarketStatus,
+  roundPrice,
   toMytDate,
   type AIEngineResult,
   type EngineConfig,
@@ -101,10 +102,54 @@ export async function advance(prev: SignalFeed | null, now: number,
 
   let snapshot = prev?.snapshot;
   const newBoundary = !prev || boundary > prev.evaluatedMs;
-  if (!snapshot || newBoundary || end - snapshot.updatedAtMs >= TF_DURATION_MS.M5) {
-    const close = end - end % TF_DURATION_MS.M5;
-    snapshot = await market.marketSnapshot(close, active?.basisOffsetUsd ??
+  const m5Boundary = end - end % TF_DURATION_MS.M5;
+  if (!snapshot || newBoundary || snapshot.updatedAtMs < m5Boundary) {
+    snapshot = await market.marketSnapshot(m5Boundary, active?.basisOffsetUsd ??
       (newBoundary ? undefined : prev?.snapshot.basisOffsetUsd));
+  }
+  // Eliminate 5-minute intra-candle freeze: on minutes :01..:04, fold closed 1m bars
+  // into the forming M5 candle and refresh lastPrice/bid/ask every 60 seconds.
+  if (!halted && snapshot && end > m5Boundary && end > snapshot.updatedAtMs) {
+    try {
+      const mins = Math.min(4, Math.floor((end - m5Boundary) / minute));
+      if (mins >= 1) {
+        const m1 = await market.bars('1m', minute, end, mins);
+        if (m1.length > 0 && Number.isFinite(m1[0].open) && Number.isFinite(m1[0].close)) {
+          const offset = snapshot.basisOffsetUsd;
+          const formingOpen = roundPrice(m1[0].open + offset);
+          const formingClose = roundPrice(m1[m1.length - 1].close + offset);
+          let formingHigh = formingOpen;
+          let formingLow = formingOpen;
+          let formingVol = 0;
+          for (const b of m1) {
+            const bh = roundPrice(b.high + offset);
+            const bl = roundPrice(b.low + offset);
+            if (bh > formingHigh) formingHigh = bh;
+            if (bl < formingLow) formingLow = bl;
+            if (Number.isFinite(b.volume)) formingVol += b.volume;
+          }
+          const nextM5 = snapshot.candlesByTf.M5.filter((c) => c.time < m5Boundary);
+          nextM5.push({
+            time: m5Boundary,
+            open: formingOpen,
+            high: formingHigh,
+            low: formingLow,
+            close: formingClose,
+            volume: formingVol,
+          });
+          snapshot = {
+            ...snapshot,
+            candlesByTf: { ...snapshot.candlesByTf, M5: nextM5 },
+            lastPrice: formingClose,
+            updatedAtMs: end,
+            bid: roundPrice(formingClose - 0.15),
+            ask: roundPrice(formingClose + 0.15),
+          };
+        }
+      }
+    } catch {
+      // Keep last confirmed M5 snapshot if 1m intra-bar refresh temporarily fails
+    }
   }
   if (halted && snapshot) {
     snapshot = {

@@ -16,7 +16,7 @@ import { NAS100_CONFIG, type EngineControlState, type SignalFeed } from '../src/
 import type { VetoCheck } from './book.ts';
 import { evaluateClosed, settle, type LiveSignal } from './strategy.ts';
 import { resolveStructures, resolveZones } from '../src/xauMaster.ts';
-import { d1KvGet, d1KvPut } from './d1kv.ts';
+import { d1KvDelete, d1KvGet, d1KvPut } from './d1kv.ts';
 
 const MINUTE_MS = 60_000;
 const M15_MS = TF_DURATION_MS.M15;
@@ -301,7 +301,7 @@ export async function tickNasdaq(
       const decision = evaluateClosed(snapshot, boundary, NAS100_CONFIG);
       ai = decision.ai;
       const publishedAtMs = Date.now();
-      if (decision.active && publishedAtMs - boundary < MINUTE_MS && !closedRecord) {
+      if (decision.active && publishedAtMs - boundary < 2 * MINUTE_MS && !closedRecord) {
         const veto = vetoCheck?.(snapshot, decision.ai, now);
         if (veto?.vetoed) {
           ai = {
@@ -311,7 +311,7 @@ export async function tickNasdaq(
           };
         } else {
           active = { ...decision.active, id: `NAS-${boundary}`, publishedAtMs };
-          checked = boundary;
+          checked = end;
         }
       } else if (decision.active) {
         ai = waitingNas(ai, false);
@@ -390,4 +390,58 @@ export async function isNasdaqReady(kv: KVNamespace, now: number, db?: D1Databas
   } catch {
     return false;
   }
+}
+
+export async function resetNasdaqStorage(
+  kv: KVNamespace | undefined,
+  db: D1Database | undefined,
+  clearHistory: boolean,
+): Promise<{ nasHistoryRows: number }> {
+  if (clearHistory) {
+    if (db) {
+      await d1KvDelete(db, NAS_STATE_KEY).catch(() => {});
+      await d1KvDelete(db, NAS_HISTORY_KEY).catch(() => {});
+    }
+    if (typeof kv?.delete === 'function') {
+      await kv.delete(NAS_STATE_KEY).catch(() => {});
+      await kv.delete(NAS_HISTORY_KEY).catch(() => {});
+    }
+    return { nasHistoryRows: 0 };
+  }
+
+  let hist: SignalRecord[] = [];
+  if (kv) {
+    const histRaw = await readNasKey(kv, db, NAS_HISTORY_KEY).catch(() => null);
+    if (histRaw) {
+      try {
+        hist = (JSON.parse(histRaw) as SignalRecord[]).slice(0, 200);
+      } catch {
+        hist = [];
+      }
+    }
+    await writeNasKey(kv, db, NAS_HISTORY_KEY, JSON.stringify(hist));
+    const prevRaw = await readNasKey(kv, db, NAS_STATE_KEY).catch(() => null);
+    if (prevRaw) {
+      try {
+        const prev = JSON.parse(prevRaw) as SignalFeed;
+        if (prev.active) {
+          const kept: SignalFeed = {
+            ...prev,
+            updatedAtMs: 0,
+            historyVersion: hist.length,
+            ambiguous: 0,
+            consecutiveLosses: 0,
+            cooldownUntilMs: 0,
+          };
+          await writeNasKey(kv, db, NAS_STATE_KEY, JSON.stringify(kept));
+          return { nasHistoryRows: hist.length };
+        }
+      } catch {
+        // Fall through to clean state reset
+      }
+    }
+  }
+  if (db) await d1KvDelete(db, NAS_STATE_KEY).catch(() => {});
+  if (typeof kv?.delete === 'function') await kv.delete(NAS_STATE_KEY).catch(() => {});
+  return { nasHistoryRows: hist.length };
 }

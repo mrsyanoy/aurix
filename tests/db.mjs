@@ -36,6 +36,7 @@ export function mockEnv() {
     ACCESS_KEYS: {
       put: async (id, v) => records.set(id, v),
       get: async id => records.get(id),
+      delete: async id => records.delete(id),
       list: async () => ({ keys: [...records.keys()].map(name => ({name})) }),
     },
   };
