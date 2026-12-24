@@ -167,7 +167,9 @@ export function settle(signal: LiveSignal, bars: Candle[]): SignalRecord | 'ambi
     if (bar.time < signal.timestampMs) continue;
     const high = roundPrice(bar.high + basisOffsetUsd);
     const low = roundPrice(bar.low + basisOffsetUsd);
-    const predatesPublish = bar.time < (signal.publishedAtMs ?? signal.timestampMs);
+    // Allow normal 0..9s cron/HTTP execution latency at minute open; only treat the bar
+    // as predating publication when publication happened >= 10s into (or after) the bar.
+    const predatesPublish = (signal.publishedAtMs ?? signal.timestampMs) - bar.time >= 10_000;
 
     const hitTp2 = direction === 'BUY' ? high >= levels.tp2Price : low <= levels.tp2Price;
 
