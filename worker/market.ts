@@ -95,10 +95,12 @@ async function fetchGateBars(interval: string, duration: number, start: number, 
 async function fetchOkxBars(interval: string, duration: number, start: number, end: number, count: number): Promise<Candle[]> {
   const okxBar = interval === '1h' ? '1H' : interval === '4h' ? '4H' : interval;
   const map = new Map<number, Candle>();
-  let cursor = end;
+  let cursor = end + duration;
+  const pageLimit = Math.min(300, Math.max(100, count + 5));
   for (let page = 0; page < 3 && map.size < count; page++) {
     const endpoint = page === 0 ? OKX_BASE : OKX_HIST_BASE;
-    const json = (await get(endpoint + '&bar=' + okxBar + '&after=' + cursor + '&limit=100')) as {
+    const afterParam = page === 0 ? '' : '&after=' + cursor;
+    const json = (await get(endpoint + '&bar=' + okxBar + afterParam + '&limit=' + pageLimit)) as {
       data?: string[][];
     };
     const rows = Array.isArray(json?.data) ? json.data : [];
@@ -123,14 +125,36 @@ async function fetchOkxBars(interval: string, duration: number, start: number, e
   return validateBars(out, interval, duration, start, count);
 }
 
+async function fetchSpotGoldPrice(): Promise<number> {
+  // Primary 1: gold-api.com spot XAU
+  try {
+    const spot = (await get('https://api.gold-api.com/price/XAU')) as { price?: number };
+    const price = Number(spot?.price);
+    if (Number.isFinite(price) && price > 0) return price;
+  } catch {
+    // Fall through to institutional Swissquote XAU/USD feed
+  }
+  // Primary 2: Swissquote Bank live BBO XAU/USD feed
+  const sq = (await get(
+    'https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD'
+  )) as Array<{ spreadProfilePrices?: Array<{ bid?: number; ask?: number }> }>;
+  const quote = sq?.[0]?.spreadProfilePrices?.find((p) => Number.isFinite(p.bid) && Number.isFinite(p.ask));
+  if (quote && Number.isFinite(quote.bid) && Number.isFinite(quote.ask)) {
+    const mid = ((quote.bid as number) + (quote.ask as number)) / 2;
+    if (mid > 0) return roundPrice(mid);
+  }
+  throw new Error('Missing gold calibration');
+}
+
 // Candles are keyed by open time. Never fill a gap with synthetic prices.
+// Prefer high-liquidity Binance PAXGUSDT and OKX XAUT-USDT before thinner Gate/MEXC fallbacks.
 export async function bars(interval: string, duration: number, end: number, count: number): Promise<Candle[]> {
   const start = end - duration * count;
   const providers = [
     () => fetchBinanceBars(interval, duration, start, end, count),
-    () => fetchMexcBars(interval, duration, start, end, count),
-    () => fetchGateBars(interval, duration, start, end, count),
     () => fetchOkxBars(interval, duration, start, end, count),
+    () => fetchGateBars(interval, duration, start, end, count),
+    () => fetchMexcBars(interval, duration, start, end, count),
   ];
   let lastErr: unknown = new Error('No market provider available');
   for (const run of providers) {
@@ -149,15 +173,13 @@ export async function marketSnapshot(end: number, fixedBasis?: number): Promise<
   const candlesByTf = {} as FeedSnapshot['candlesByTf'];
   await Promise.all(frames.map(async tf => {
     const step = TF_DURATION_MS[tf];
-    const barCount = tf === 'H4' ? 80 : tf === 'M5' ? 240 : 140;
+    const barCount = tf === 'H4' ? 80 : tf === 'M5' ? 180 : 140;
     candlesByTf[tf] = await bars(BINANCE_INTERVAL_MAP[tf], step, end - end % step, barCount);
   }));
   const last = candlesByTf.M5.at(-1)!;
   let basis = fixedBasis;
   if (basis == null) {
-    const spot = await get('https://api.gold-api.com/price/XAU') as {price?:number};
-    const price = Number(spot?.price);
-    if (!Number.isFinite(price) || price <= 0) throw new Error('Missing gold calibration');
+    const price = await fetchSpotGoldPrice();
     basis = roundPrice(price - last.close);
   }
   const offset = basis;

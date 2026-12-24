@@ -830,9 +830,10 @@ export default {
         const exactClosedCount = Number(closedRow?.n || 0);
 
         if (prevFeed) {
+          const prevMinute = Math.max(0, now - (now % 60_000) - 60_000);
           const cleanedFeed = {
             ...prevFeed,
-            updatedAtMs: 0,
+            updatedAtMs: prevMinute,
             evaluatedMs: hasActive ? prevFeed.evaluatedMs : 0,
             historyVersion: exactClosedCount,
             ambiguous: 0,
