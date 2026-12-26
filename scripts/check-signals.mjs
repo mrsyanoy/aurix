@@ -3,7 +3,10 @@
 
 const FORCE_TEST = process.env.FORCE_TEST === 'true' || process.env.FORCE_TEST === '1';
 
-import webpush from 'web-push';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const webpush = require('web-push');
 
 const VAPID_PUBLIC_KEY = (process.env.VAPID_PUBLIC_KEY || '').trim();
 const VAPID_PRIVATE_KEY = (process.env.VAPID_PRIVATE_KEY || '').trim();
